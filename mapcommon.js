@@ -3726,7 +3726,9 @@ function setSearchDirs(){
 // ── 지도창이 여러 개 떠 있으면 알림 배너 (2026-10-27) ──
 // 지도창마다 서버에 웹소켓으로 붙어 사진·엑셀 방송을 모두 받으므로, 여러 개면 사진 인식이 느려진다.
 // 서버(사진위치표시)가 연결·해제 때마다 map_count 를 방송 → 2개 이상이면 배너로 정리를 권한다.
+// 2026-12-17: 안내는 이 브라우저에서 처음 한 번만(localStorage jty_mapcount_told) — 새 창을 열 때마다 뜨던 것
 var _mapCountIgnore = 1;        // 이 수까지는 안내 안 함(✕ 로 닫으면 그때 수를 기억)
+var _mapCountMine = false;      // 이 창에서 띄운 안내인가(떠 있는 동안 개수만 고침)
 function _mapCountBanner(n, web){
   let el = document.getElementById('mapCountWarn');
   if (!el) {
@@ -3758,6 +3760,11 @@ window.__onMapCount = d => {
   const n = +d.count || 0;
   if (n <= 1) { _mapCountIgnore = 1; const el = document.getElementById('mapCountWarn'); if (el) el.remove(); return; }
   if (n <= _mapCountIgnore) return;          // ✕ 로 닫은 뒤 더 늘지 않았으면 다시 띄우지 않음
+  if (!(_mapCountMine && document.getElementById('mapCountWarn'))) {
+    let told = _mapCountMine; try { told = told || localStorage.getItem('jty_mapcount_told') === '1'; localStorage.setItem('jty_mapcount_told', '1'); } catch (e) {}
+    if (told) return;
+    _mapCountMine = true;
+  }
   _mapCountBanner(n, +d.web || 0);
 };
 
