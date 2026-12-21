@@ -2601,7 +2601,16 @@ function _vwGraphRoute(feats, a, b) {
 }
 
 // 두 점 사이 길 따라 {pts, dist, time} — 실패하면 null
+//  찾은 구간은 기억해 둔다 — 지점 하나를 옮길 때 안 바뀐 구간까지 다시 묻지 않게 (PC 서버 연결 여부가 바뀌면 새로)
+var _routeSegCache = new Map();
 async function _routeFetch(a, b, opt){
+  const k = [opt, window.__wsReady && window.__wsReady() ? 1 : 0, a[0].toFixed(6), a[1].toFixed(6), b[0].toFixed(6), b[1].toFixed(6)].join();
+  if (_routeSegCache.has(k)) return _routeSegCache.get(k);
+  const r = await _routeFetch0(a, b, opt);
+  if (r) { _routeSegCache.set(k, r); if (_routeSegCache.size > 200) _routeSegCache.delete(_routeSegCache.keys().next().value); }
+  return r;
+}
+async function _routeFetch0(a, b, opt){
   const o = ROUTE_OPTS[opt];
   if (!o || !o.src.length) return null;
   if (o.pick === 'short') {                       // 가까운길 — 후보 전부 받아 가장 짧은 것
@@ -2680,7 +2689,7 @@ function _routeTake(){
 }
 function _routeAttach(item, rt){
   if (!item || !rt) return;
-  item._routeWps = rt.wps; item._routeOpt = rt.opt; _routeLastItem = item;
+  item._routeWps = rt.wps; item._routeOpt = rt.opt; _routeLastItem = item; _routePinItem = item;
 }
 // 선그리기가 끝날 때(페이지의 끝내기 함수에서) 부른다
 function routeDrawEnded(){
@@ -2735,15 +2744,35 @@ function _routeRedoDrawing(opt, why){
   });
 }
 // ── 끝낸 경로 트랙 다시 찾기 ──
-async function _routeRedoItem(item, opt, why){
+//  wps = 새 지점들(없으면 지금 지점 그대로). 찾은 뒤에 한꺼번에 바꾸고 Ctrl+Z 로 되돌릴 수 있다. Esc = 중단(경로 그대로)
+async function _routeRedoItem(item, opt, why, wps){
+  if (_routeBusy) { showSaveStatus('🧭 다시 찾는 중입니다 (Esc = 중단)'); return false; }
   const name = ROUTE_OPTS[opt].name;
+  const w = (wps || item._routeWps).map(p => p.slice());
+  const before = { pts: _trackPtsOf(item), wps: item._routeWps ? item._routeWps.map(p => p.slice()) : null, opt: item._routeOpt };
+  const tk = _routeBusy = { item, wps: w, off: false };
+  _routePinsSync();
   showSaveStatus('🧭 ' + (why || '"' + (item.name || '경로') + '" ' + name + '(으)로 다시 찾는 중…'));
-  const b = await _routeBuild(item._routeWps, opt);
-  if (!allItems.includes(item)) return;
-  item._routeOpt = opt;
-  _trackSetPts(item, b.pts);
+  let b;
+  try { b = await _routeBuild(w, opt); }
+  finally { if (_routeBusy === tk) _routeBusy = null; }
+  if (tk.off || !allItems.includes(item)) return false;
+  if (JSON.stringify(_trackPtsOf(item)) !== JSON.stringify(before.pts)) {
+    showSaveStatus('🧭 찾는 사이 경로가 바뀌어 적용하지 않았습니다', false); return false;
+  }
+  const put = s => {
+    if (!allItems.includes(item)) return;
+    if (s.wps) item._routeWps = s.wps.map(p => p.slice()); else delete item._routeWps;
+    if (s.opt) item._routeOpt = s.opt; else delete item._routeOpt;
+    _trackSetPts(item, s.pts); _routePinsSync();
+  };
+  const after = { pts: b.pts, wps: w, opt };
+  put(after);
+  if (before.pts) try { pushHistory({ undo(){ put(before); }, redo(){ put(after); } }); } catch (e) {}
   showSaveStatus('🧭 "' + (item.name || '경로') + '" ' + name + ' 경로 · 총 ' + _routeFmtD(_routeLen(b.pts))
+    + (w.length > 2 ? ' · 경유지 ' + (w.length - 2) + '곳' : '')
     + (b.fails ? ' · ⚠️ ' + b.fails + '구간은 길을 못 찾아 직선' : ''), !b.fails);
+  return true;
 }
 // 대상 경로 트랙 — 사이드바에서 고른 경로 트랙들, 없으면 방금 끝낸 경로
 function _routeTargets(){
@@ -2793,7 +2822,7 @@ function _routeCtxKey(e){ if (e.key === 'Escape') { e.preventDefault(); e.stopPr
 // 사이드바에서 트랙을 골라 두었으면 그 대신 경유지 추가 / ✂ 경로 자르기 / 지점 삭제 / 출발지 변경 / 도착지 변경 만 띄운다.
 // 페이지 어댑터: _ctxMarkerAt(lat,lng) · _ctxTextAt(lat,lng) · _ctxAreaAt(lat,lng). 거리 = 선 그리기, 경로 = 경로찾기를 그 점에서 시작.
 // 메뉴를 띄웠으면 true (페이지는 원래 우클릭 동작을 건너뜀)
-function mapCtxMenu(x, y, lat, lng){
+function mapCtxMenu(x, y, lat, lng, item){
   if (_isDrawing()) return false;
   if (routeCutCancel()) return true;   // ✂ 자르기 중 우클릭 = 취소
   _routeCtxClose();
@@ -2809,7 +2838,9 @@ function mapCtxMenu(x, y, lat, lng){
     b.onclick = e => { e.stopPropagation(); _routeCtxClose(); if (fn) fn(); };
     m.appendChild(b);
   };
-  const it = _routeSelTrack();
+  // item = 선 위 우클릭한 경로. 방금 끝낸 경로는 고르지 않았어도 그 지점 표시 위면 경로 메뉴
+  const act = _routeActive(), pinI = act && act.it ? _routePinAt(act, x, y) : -1;
+  const it = item || _routeSelTrack() || (pinI >= 0 ? act.it : null);
   const single = !!(it && _trackPtsOf(it));
   const cutOnly = !single && !!(it && it._routeCut && _trackPartsOf(it));   // 잘라서 조각이 여럿인 경로 → 자르기만
   if (single || cutOnly) {
@@ -2832,6 +2863,7 @@ function mapCtxMenu(x, y, lat, lng){
       btn('📍 경유지 추가', () => _routeEditWp(it, 'via', [lat, lng]));
       btn('✂ 경로 자르기', () => routeCutStart(it));   // 2026-11-17 — 두 점 사이 구간 지우기
       [['del', '❌ 지점 삭제'], ['start', '🚩 출발지 변경'], ['end', '🏁 도착지 변경']].forEach(([k, t]) => btn(t, () => _routeEditWp(it, k, [lat, lng])));
+      if (it._routeWps && it._routeWps.length >= 2) btn('🔁 출발지 ↔ 도착지 바꾸기', () => _routeEditWp(it, 'swap'));   // 2026-12-21
     } else btn('✂ 경로 자르기', () => routeCutStart(it));
   } else {
     // 순서(2026-11-20 사용자 요청): 경로 찾기 · 거리 재기 · 면적 재기 · 문자 입력 · 마커 입력 · 취소
@@ -2861,26 +2893,28 @@ function mapCtxMenu(x, y, lat, lng){
 function routeCtxOnPoly(x, y, obj){
   if (_isDrawing()) return false;
   if (routeCutCancel()) return true;   // ✂ 자르기 중 우클릭 = 취소
-  const it = _routeSelTrack();
+  const it = _routeSelTrack() || (_routeActive() || {}).it;
   if (!it || !(_trackPtsOf(it) || (it._routeCut && _trackPartsOf(it)))) return false;
   if (!(it.polyline === obj || it.polyLyr === obj || (it.extraOverlays || []).includes(obj))) return false;
   const ll = _ctxLatLngAt(x, y);
   if (!ll) return false;
-  return mapCtxMenu(x, y, ll[0], ll[1]);
+  return mapCtxMenu(x, y, ll[0], ll[1], it);
 }
-// 경로 옵션 바꾸기 (경로 메뉴 머리줄 목록) — 경로찾기로 만든 트랙이 아니면 확인 후 시작점→끝점 경로로
+// 고칠 지점들(복사본) — 경로찾기로 만든 트랙이 아니면 확인 후 시작점·끝점. 취소면 null
+function _routeWpsOf(it, opt){
+  if (it._routeWps && it._routeWps.length >= 2) return it._routeWps.map(p => p.slice());
+  const pts = _trackPtsOf(it);
+  if (!pts || pts.length < 2) return null;
+  if (!confirm('"' + (it.name || '트랙') + '" 은(는) 경로찾기로 만든 트랙이 아닙니다.\n'
+    + '시작점→끝점을 ' + ROUTE_OPTS[opt].name + ' 경로로 새로 찾아 이 트랙을 바꿀까요?')) return null;
+  return [pts[0], pts[pts.length - 1]];
+}
+// 경로 옵션 바꾸기 (경로 메뉴 머리줄 목록)
 async function _routeSetOpt(it, opt){
   if (!ROUTE_OPTS[opt]) return;
-  if (!it._routeWps || it._routeWps.length < 2) {
-    const pts = _trackPtsOf(it);
-    if (!pts || pts.length < 2) return;
-    if (!confirm('"' + (it.name || '트랙') + '" 은(는) 경로찾기로 만든 트랙이 아닙니다.\n'
-      + '시작점→끝점을 ' + ROUTE_OPTS[opt].name + ' 경로로 새로 찾아 이 트랙을 바꿀까요?')) return;
-    it._routeWps = [pts[0], pts[pts.length - 1]];
-  }
-  it._routeOpt = opt;
+  const w = _routeWpsOf(it, opt); if (!w) return;
   try { localStorage.setItem('route_profile', opt); } catch (e) {}   // 다음 새 경로도 이 옵션으로
-  await _routeRedoItem(it, opt, ROUTE_OPTS[opt].name + '(으)로 다시 찾는 중…');
+  await _routeRedoItem(it, opt, ROUTE_OPTS[opt].name + '(으)로 다시 찾는 중…', w);
 }
 async function _routeEditWp(it, kind, p){
   // 지점 삭제 — 우클릭한 곳에서 가장 가까운 지점(출발·경유·도착)을 빼고 다시 찾는다. 2개 남으면 못 지움
@@ -2888,25 +2922,206 @@ async function _routeEditWp(it, kind, p){
     showSaveStatus('❌ 지울 수 있는 경유지가 없습니다 (출발지·도착지만 남음)', false);
     return;
   }
-  if (!it._routeWps || it._routeWps.length < 2) {
-    const pts = _trackPtsOf(it);
-    if (!pts || pts.length < 2) return;
-    if (!confirm('"' + (it.name || '트랙') + '" 은(는) 경로찾기로 만든 트랙이 아닙니다.\n'
-      + '시작점→끝점을 ' + ROUTE_OPTS[_routeProfile()].name + ' 경로로 새로 찾아 이 트랙을 바꿀까요?')) return;
-    it._routeWps = [pts[0], pts[pts.length - 1]];
-    it._routeOpt = _routeProfile();
-  }
-  const w = it._routeWps;
+  const opt = _routeItemOpt(it), w = _routeWpsOf(it, opt); if (!w) return;
   if (kind === 'via') w.splice(_routeViaIndex(w, p), 0, p);
   else if (kind === 'del') {
     let k = 0;
     w.forEach((q, i) => { if (_routeHav(q, p) < _routeHav(w[k], p)) k = i; });
     w.splice(k, 1);
   }
+  else if (kind === 'swap') w.reverse();      // 경유 순서도 거꾸로
   else if (kind === 'start') w[0] = p;
   else w[w.length - 1] = p;
-  const why = { via: '경유지 넣고', del: '지점 지우고', start: '출발지 바꾸고', end: '도착지 바꾸고' }[kind] + ' 다시 찾는 중…';
-  await _routeRedoItem(it, it._routeOpt && ROUTE_OPTS[it._routeOpt] ? it._routeOpt : _routeProfile(), why);
+  const why = { via: '경유지 넣고', del: '지점 지우고', start: '출발지 바꾸고', end: '도착지 바꾸고', swap: '출발지·도착지 맞바꾸고' }[kind] + ' 다시 찾는 중…';
+  await _routeRedoItem(it, opt, why, w);
+}
+
+// ── 🚩 경로 지점 표시(출 · 1 · 2 · 도) + 끌어서 고치기 (2026-12-21, 웹캐드 js/route.js 와 같은 조작) ──
+//   · 표시 대상: 그리는 중인 경로(보기만) → 사이드바에서 고른 경로 트랙(하나만 골랐을 때) → 방금 끝낸 경로(_routePinItem, 지도 클릭·Esc·다른 선택이면 사라짐)
+//   · 지점 표시를 끌면 그 지점을 옮겨 다시 찾고, 경로 선을 끌면 그 자리를 누른 구간의 경유지로 넣는다. Esc = 취소, Ctrl+Z = 되돌리기.
+//   · 표시 자체는 마우스를 안 받는다(pointer-events:none) — window 캡처에서 화면 거리로 직접 찾는다(사진·문자 길게 누르기보다 먼저).
+//   · 지점은 item._routeWps 에만 있다 → KMZ 로 저장했다 다시 연 트랙에는 표시가 없다(우클릭 메뉴에서 출발지·옵션 등을 바꾸면 다시 경로가 됨).
+//   · 페이지 어댑터: _ctxPin(lat,lng,el) → {set(lat,lng), remove()} · _llClient(lat,lng) → [화면x, 화면y] · _ctxLatLngAt(x,y) · _mapDragLock(on) · _ctxObjAt(x,y) → 그 자리에 마커·사진·문자가 있으면 true
+var _routePinItem = null;    // 방금 끝낸 경로 (고르지 않아도 지점 표시)
+var _routeBusy = null;       // 다시 찾는 중 { item, wps, off }
+var _routeDrag = null;       // 끄는 중 { it, i | via, ins, p, on, x, y, id }
+var _routePins = [], _routePinSig = '', _routeNoClickUntil = 0, _routeHover = null;
+var ROUTE_PIN_R = 13;        // 지점 표시로 보는 거리(px)
+var ROUTE_LINE_R = 9;        // 선으로 보는 거리(px)
+
+function _routeActive(){
+  try {
+    if (_isDrawing()) return _routeOn && _routeWps.length ? { wps: _routeWps, draw: true } : null;
+    if (visibility.track === false) return null;
+    let it = null;
+    if (selectedItems.size) { _routePinItem = null; if (selectedItems.size === 1) it = _lastFiltered[[...selectedItems][0]]; }
+    else it = _routePinItem;
+    if (!it || it.type !== 'track' || !allItems.includes(it)) return null;
+    const wps = _routeBusy && _routeBusy.item === it ? _routeBusy.wps : it._routeWps;
+    return wps && wps.length >= 2 ? { it, wps } : null;
+  } catch (e) { return null; }
+}
+function _routePinsSync(){
+  const a = _routeActive(), d = _routeDrag;
+  let wps = a ? a.wps : [];
+  if (a && d && d.on && d.it === a.it) { wps = wps.slice(); if (d.via) wps.splice(d.ins, 0, d.p); else wps[d.i] = d.p; }
+  const busy = !!(a && _routeBusy && _routeBusy.item === a.it);
+  const sig = a ? (a.draw ? 'd' : 'i') + (busy ? 'b' : '') + wps.length : '';
+  if (sig === _routePinSig && _routePins.length === wps.length) {      // 개수·상태 그대로 → 자리만 맞춤
+    wps.forEach((p, i) => { const o = _routePins[i]; if (o.p[0] !== p[0] || o.p[1] !== p[1]) { o.ov.set(p[0], p[1]); o.p = p.slice(); } });
+    return;
+  }
+  _routePins.forEach(o => o.ov.remove());
+  _routePinSig = sig;
+  _routePins = wps.map((p, i) => {
+    const st = !i, en = !a.draw && i === wps.length - 1, el = document.createElement('div');
+    el.className = 'jtyRoutePin';
+    el.textContent = st ? '출' : en ? '도' : String(i);
+    el.style.cssText = 'width:22px;height:22px;box-sizing:border-box;border-radius:50%;border:2px solid #fff;color:#fff;font:bold 11px/18px sans-serif;text-align:center;'
+      + 'box-shadow:0 1px 5px rgba(0,0,0,.6);pointer-events:none;user-select:none;background:' + (st ? '#1e8e3e' : en ? '#d93025' : '#1a73e8') + ';opacity:' + (busy ? '.55' : '1') + ';';
+    return { p: p.slice(), ov: _ctxPin(p[0], p[1], el) };
+  });
+}
+// 화면 자리의 지점 번호, 없으면 -1
+function _routePinAt(a, x, y){
+  let best = -1, bd = ROUTE_PIN_R;
+  a.wps.forEach((p, i) => { const q = _llClient(p[0], p[1]); if (!q) return; const d = Math.hypot(q[0] - x, q[1] - y); if (d <= bd) { bd = d; best = i; } });
+  return best;
+}
+// 화면 자리의 경로 선 → { ins: 경유지를 끼울 번호, pt }, 선 위가 아니면 null
+function _routeLineAt(a, x, y){
+  const pts = _trackPtsOf(a.it), ll = _ctxLatLngAt(x, y), l2 = _ctxLatLngAt(x + 10, y);
+  if (!pts || !ll || !l2) return null;
+  const q = _cutProj([pts], ll);
+  if (!q || q.d > _routeHav(ll, l2) / 10 * ROUTE_LINE_R) return null;
+  // 끼울 구간 — 지점마다 선 위 자리를 앞에서부터 차례로 찾는다(왕복·겹친 길에서도 순서가 안 뒤집히게)
+  const k = q.i + q.t; let from = 0, ins = 1;
+  for (let i = 1; i < a.wps.length - 1; i++) {
+    let bi = from, bd = Infinity;
+    for (let j = from; j < pts.length; j++) { const d = _routeHav(pts[j], a.wps[i]); if (d < bd - 0.01) { bd = d; bi = j; if (d < 0.05) break; } }
+    from = bi; if (bi <= k) ins = i + 1;
+  }
+  return { ins, pt: q.pt };
+}
+// 지도 위이고 다른 모드가 아닐 때만
+function _routeDragOk(e){
+  const box = document.getElementById('map') || document.getElementById('vmap');
+  if (!box || !e.target || !box.contains(e.target) || e.ctrlKey || e.shiftKey || e.altKey) return false;
+  if (e.target.closest('button,input,textarea,select,a')) return false;
+  if (_isDrawing() || _routeCutSt || eraseMode || areaMode || textMode || textMovePending || roadviewPickMode || locPickMode) return false;
+  return true;
+}
+function _routeHoverSet(pt){      // 선 위에 마우스 = 흰 손잡이 (끌면 경유지)
+  if (!pt) { if (_routeHover) _routeHover.style.display = 'none'; return; }
+  if (!_routeHover) {
+    _routeHover = document.createElement('div');
+    _routeHover.id = 'jtyRouteHover';
+    _routeHover.style.cssText = 'position:fixed;z-index:900;width:12px;height:12px;margin:-6px 0 0 -6px;box-sizing:border-box;border-radius:50%;background:#fff;border:3px solid #1a73e8;box-shadow:0 0 4px rgba(0,0,0,.5);pointer-events:none;';
+    document.body.appendChild(_routeHover);
+  }
+  const q = _llClient(pt[0], pt[1]); if (!q) return;
+  _routeHover.style.display = ''; _routeHover.style.left = q[0] + 'px'; _routeHover.style.top = q[1] + 'px';
+}
+function _routeRubber(){      // 끄는 동안 이웃 지점까지 점선
+  let s = document.getElementById('jtyRouteRubber');
+  const d = _routeDrag;
+  if (!d || !d.on) { if (s) s.remove(); return; }
+  if (!s) {
+    s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    s.id = 'jtyRouteRubber';
+    s.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:899;pointer-events:none;';
+    document.body.appendChild(s);
+  }
+  const w = d.wps, nb = d.via ? [w[d.ins - 1], w[d.ins]] : [w[d.i - 1], w[d.i + 1]], c = _llClient(d.p[0], d.p[1]);
+  s.innerHTML = nb.filter(Boolean).map(p => { const q = _llClient(p[0], p[1]);
+    return ['#fff" stroke-width="5', '#1a73e8" stroke-width="2.5'].map(k => '<line x1="' + q[0] + '" y1="' + q[1] + '" x2="' + c[0] + '" y2="' + c[1] + '" stroke-dasharray="7 5" stroke="' + k + '"/>').join('');
+  }).join('');
+}
+function _routeDragEnd(){
+  const d = _routeDrag; if (!d) return null;
+  _routeDrag = null;
+  _mapDragLock(false);
+  try { _setMapCursor(''); } catch (e) {}
+  if (d.on) _routeNoClickUntil = Date.now() + 400;      // 놓을 때 지도 클릭으로 넘어가지 않게
+  _routeRubber(); _routeHoverSet(null); _routePinsSync();
+  return d;
+}
+(function _installRouteDrag(){
+  let hoverT = 0, cur = false;
+  const setCur = on => { if (on === cur) return; cur = on; try { _setMapCursor(on ? 'pointer' : ''); } catch (e) {} };
+  window.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || _routeDrag || !_routeDragOk(e)) return;
+    const a = _routeActive(); if (!a || a.draw) return;
+    const i = _routePinAt(a, e.clientX, e.clientY);
+    const ln = i < 0 && !_ctxObjAt(e.clientX, e.clientY) ? _routeLineAt(a, e.clientX, e.clientY) : null;
+    if (i < 0 && !ln) return;
+    if (_routeBusy) { if (i >= 0) { e.stopPropagation(); } showSaveStatus('🧭 다시 찾는 중입니다 (Esc = 중단)'); return; }
+    _routeDrag = { it: a.it, wps: a.wps.map(p => p.slice()), i, via: !!ln, ins: ln ? ln.ins : 0, p: ln ? ln.pt : a.wps[i].slice(), on: false, x: e.clientX, y: e.clientY, id: e.pointerId, pin: i >= 0 };
+    _mapDragLock(true);
+    if (i >= 0) e.stopPropagation();      // 지점 표시 = 누름을 여기서 받음. 선 = 안 끌고 떼면 보통 클릭 그대로
+  }, true);
+  window.addEventListener('mousedown', e => { if (_routeDrag && _routeDrag.pin && e.button === 0) { e.stopPropagation(); e.preventDefault(); } }, true);
+  window.addEventListener('pointermove', e => {
+    const d = _routeDrag;
+    if (d) {
+      if (e.pointerId !== d.id) return;
+      if (!d.on) {
+        if (Math.hypot(e.clientX - d.x, e.clientY - d.y) <= 4) return;
+        d.on = true; _routeHoverSet(null);
+        try { _setMapCursor('move'); } catch (er) {}
+        cur = false;
+        showSaveStatus(d.via ? '📍 놓는 자리가 경유지가 됩니다 (Esc = 취소)' : '✥ ' + _routeWpName(d.wps, d.i) + ' 옮기기 — 놓으면 다시 찾습니다 (Esc = 취소)');
+      }
+      const ll = _ctxLatLngAt(e.clientX, e.clientY); if (ll) d.p = ll;
+      _routePinsSync(); _routeRubber();
+      return;
+    }
+    const now = Date.now(); if (now - hoverT < 40) return; hoverT = now;
+    if (e.buttons || (!_routePins.length && !cur)) { _routeHoverSet(null); return; }
+    const a = _routeDragOk(e) && !_routeBusy ? _routeActive() : null;
+    if (!a || a.draw) { _routeHoverSet(null); if (cur) { if (_isDrawing()) cur = false; else setCur(false); } return; }
+    const i = _routePinAt(a, e.clientX, e.clientY);
+    const ln = i < 0 && !_ctxObjAt(e.clientX, e.clientY) ? _routeLineAt(a, e.clientX, e.clientY) : null;
+    _routeHoverSet(ln && ln.pt); setCur(i >= 0 || !!ln);
+  }, true);
+  window.addEventListener('pointerup', e => {
+    if (!_routeDrag || e.pointerId !== _routeDrag.id) return;
+    const d = _routeDragEnd();
+    if (d.pin) _routeNoClickUntil = Date.now() + 400;
+    if (!d.on || !allItems.includes(d.it)) return;
+    const w = d.wps;
+    if (d.via) w.splice(d.ins, 0, d.p); else w[d.i] = d.p;
+    _routeRedoItem(d.it, _routeItemOpt(d.it), d.via ? '경유지 넣고 다시 찾는 중…' : _routeWpName(w, d.i) + ' 옮기고 다시 찾는 중…', w);
+  }, true);
+  window.addEventListener('pointercancel', () => { _routeDragEnd(); }, true);
+  window.addEventListener('blur', () => { _routeDragEnd(); });
+  window.addEventListener('wheel', () => { _routeHoverSet(null); if (_routeDrag && _routeDrag.on) setTimeout(_routeRubber, 300); }, { capture: true, passive: true });
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      if (_routeDrag) { e.preventDefault(); e.stopImmediatePropagation(); const on = _routeDrag.on; _routeDragEnd(); if (on) showSaveStatus('🧭 옮기기 취소'); return; }
+      if (_routeBusy) { e.preventDefault(); e.stopImmediatePropagation(); _routeBusy.off = true; _routeBusy = null; _routePinsSync(); showSaveStatus('🧭 중단했습니다 — 경로는 그대로입니다'); return; }
+      if (_routePinItem && !document.getElementById('routeCtxMenu')) { _routePinItem = null; _routePinsSync(); }
+      return;
+    }
+    // Ctrl+Delete = 화면 초기화 (2026-12-21). 입력칸 안에서는 원래 동작(뒤 낱말 지우기)
+    if (e.key === 'Delete' && e.ctrlKey && !e.shiftKey && !e.altKey) {
+      const t = e.target;
+      if (t && t.closest && t.closest('input,textarea,select,[contenteditable="true"]')) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (e.repeat) return;
+      resetAll(); showSaveStatus('🧹 화면 초기화 (Ctrl+Delete)');
+    }
+  }, true);
+  setInterval(_routePinsSync, 200);      // 선택·삭제·되돌리기 등 어디서 바뀌어도 따라가게
+})();
+function _routeWpName(w, i){ return i === 0 ? '출발지' : i === w.length - 1 ? '도착지' : '경유지 ' + i; }
+function _routeItemOpt(it){ return it._routeOpt && ROUTE_OPTS[it._routeOpt] ? it._routeOpt : _routeProfile(); }
+// 화면 초기화 때 경로찾기 상태 정리 (두 페이지 resetAll 맨 앞)
+function routeReset(){
+  _routeDragEnd();
+  if (_routeBusy) { _routeBusy.off = true; _routeBusy = null; }
+  routeCutCancel(true); routeDrawEnded();
+  _routePinItem = null; _routeLastItem = null;
 }
 
 // ── ✂ 경로 자르기 (2026-11-17) — 경로 메뉴에서 누른 뒤 선 위 두 점을 차례로 클릭 → 그 사이 구간을 지운다 ──
@@ -2982,8 +3197,9 @@ function routeCutCancel(quiet){
 }
 // 페이지 지도 클릭 맨 앞에서 부른다. 자르기 중이면 true(그 클릭은 여기서 끝)
 function routeCutPick(lat, lng){
+  if (Date.now() < _routeNoClickUntil) return true;   // 🚩 경로 지점·선을 끌어 놓은 직후의 클릭
   const st = _routeCutSt;
-  if (!st) return false;
+  if (!st) { if (_routePinItem && !_isDrawing()) { _routePinItem = null; _routePinsSync(); } return false; }
   const it = st.it;
   const parts = allItems.includes(it) ? _trackPartsOf(it) : null;
   if (!parts || !parts.length) { routeCutCancel(true); return true; }

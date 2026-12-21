@@ -445,8 +445,10 @@
   <ul>
     <li>빈 곳 우클릭 → <b>🧭 경로 찾기</b>. 우클릭한 곳이 출발점이고, 지도를 차례로 클릭하면 앞 점에서 그 점까지 <b>길을 따라</b> 이어집니다. 우클릭 = 끝내기(목록에 트랙으로), <kbd>Backspace</kbd> = 한 점 취소</li>
     <li><b>길 찾는 순서</b> — ① 카카오 길찾기(사진위치표시가 켜져 있을 때) → ② OpenStreetMap → ③ <b>브이월드 도로중심선</b>. 앞의 것이 찍은 점까지 30m 넘게 못 미치면 다음 것으로 메웁니다. 그래서 사진위치표시가 꺼져 있거나 카카오에도 없는 <b>농로</b>도 따라갑니다(아래 상태줄에 무엇으로 찾았는지 표시)</li>
+    <li><b>끌어서 고치기</b> — 방금 끝낸 경로나 사이드바에서 고른 경로에는 <b>출</b>(출발지) · <b>1 · 2</b>(경유지) · <b>도</b>(도착지) 표시가 나옵니다.
+      표시를 끌면 그 지점이 옮겨지고, <b>경로 선을 끌면</b> 놓은 자리가 경유지가 되어 바로 다시 찾습니다. <kbd>Esc</kbd> = 취소, <kbd>Ctrl+Z</kbd> = 되돌리기. 빈 곳을 클릭하면 표시가 사라지고, 목록에서 경로를 고르면 다시 나옵니다</li>
     <li><b>경로 고치기</b> — 사이드바에서 경로 트랙을 고른 채 빈 곳이나 그 선 위를 우클릭 →
-      <b>경유지 추가</b>(돌아가는 거리가 가장 적게 늘어나는 곳에) · <b>지점 삭제</b>(우클릭한 곳에서 가장 가까운 지점) · <b>출발지 변경</b> · <b>도착지 변경</b></li>
+      <b>경유지 추가</b>(돌아가는 거리가 가장 적게 늘어나는 곳에) · <b>지점 삭제</b>(우클릭한 곳에서 가장 가까운 지점) · <b>출발지 변경</b> · <b>도착지 변경</b> · <b>출발지 ↔ 도착지 바꾸기</b>(경유 순서도 거꾸로)</li>
     <li><b>경로 옵션</b>(빠른길·가까운길·고속도로 우선·무료도로·일반도로·자전거도로·도보·등산로·직선)은 그 메뉴 <b>맨 위 목록</b>에서 바꿉니다. 바꾸면 바로 다시 찾고, 다음 새 경로도 그 옵션으로 찾습니다</li>
   </ul>
 </div>
@@ -843,6 +845,7 @@
 <div class="krow"><div class="kk"><kbd>Shift</kbd><kbd>↑↓</kbd></div><div class="kd">이동하면서 연속 선택</div></div>
 <div class="krow"><div class="kk"><kbd>Enter</kbd></div><div class="kd">선택 항목 이름 수정</div></div>
 <div class="krow"><div class="kk"><kbd>Delete</kbd></div><div class="kd">선택된 항목 삭제</div></div>
+<div class="krow"><div class="kk"><kbd>Ctrl</kbd><kbd>Delete</kbd></div><div class="kd">화면 초기화 — 지도의 객체를 모두 지움 (도구 모음 「화면 초기화」와 같음, 되돌릴 수 없음)</div></div>
 <div class="krow"><div class="kk"><kbd>Esc</kbd></div><div class="kd">선 그리기 중 — 마지막 점 취소</div></div>
 <div class="krow"><div class="kk"><kbd>Esc</kbd></div><div class="kd">검색(위치로·메타) 중단 · 로드뷰/위치 선택 취소 · 문자 입력 종료</div></div>
 <div class="krow"><div class="kk"><kbd>Backspace</kbd></div><div class="kd">선 그리기 중 — 마지막 점 취소</div></div>

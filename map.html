@@ -212,7 +212,9 @@ _apiKeyError = function(storeKey, name){
     #search-form { position:absolute; z-index:1000; top:10px; left:10px; display:flex; gap:5px; }
     /* 우측 상단 묶음 — 흰 상자(.controls) 아래에 배경 없는 버튼줄(#eraseRow)을 오른쪽 끝으로 */
     #ctrlWrap { position:absolute; top:10px; right:10px; z-index:1000;
-                display:flex; flex-direction:column; align-items:flex-end; gap:6px; }
+                display:flex; flex-direction:column; align-items:flex-end; gap:6px; pointer-events:none; }
+    /* 도구 모음 아래 투명한 자리는 지도가 마우스를 받게 (Vmap 과 같음, 2026-12-21) */
+    #ctrlWrap .controls, #sideCol > * { pointer-events:auto; }
     /* stretch: 각 줄이 패널 폭(= 가장 긴 줄)에 맞춰 늘어난다 →
        윗줄 오른쪽에 남던 빈칸을 좌표표시창이 채운다 (#latlng-display 의 flex:1) */
     .controls { display:flex; flex-direction:column; align-items:stretch; gap:4px; }
@@ -485,7 +487,7 @@ _apiKeyError = function(storeKey, name){
         <button type="button" id="eraseUndoBtn" onclick="undoErase()" style="display:none;" title="방금 지운 것부터 하나씩 되살립니다">↩️ 되돌리기</button>
         <button type="button" id="eraseBtn" onclick="toggleEraseMode()" title="켜고 지도를 클릭하면 그 자리 근처 객체가 지워집니다 · 축소해서 누르면 근처 여러 개가 한 번에 · 버튼 다시 누르면 종료">🧽 지우개</button>
         <button type="button" onclick="resetPolylines()">선 초기화</button>
-        <button type="button" onclick="resetAll()">화면 초기화</button>
+        <button type="button" title="화면 초기화 (Ctrl+Delete)" onclick="resetAll()">화면 초기화</button>
         <button type="button" onclick="folderMenu(this)" title="폴더 지정 — 임시트랙 저장폴더(그린 선 자동저장) / 지적도 경로(지적도 버튼이 불러올 폴더) / 위치로 검색 폴더 / 항공영상 저장폴더">📁</button>
         <button type="button" onclick="window.open('https://junty75.github.io/map/help','_blank','width=900,height=700,scrollbars=yes')" title="도움말 (F1)">❓</button>
       </div>
@@ -3472,6 +3474,26 @@ function _trackSetParts(item, parts) {
   renderList(); updateTrackHighlights();
   if (pl._autoSave) autoSaveTrack(item);
 }
+// 🚩 경로 지점 표시·끌기 어댑터 (mapcommon.js _routePinsSync, 2026-12-21)
+function _ctxPin(lat, lng, el) {
+  const ov = new kakao.maps.CustomOverlay({ map, position: new kakao.maps.LatLng(lat, lng), xAnchor: 0.5, yAnchor: 0.5, zIndex: 40, content: el });
+  // 카카오가 씌우는 바깥 상자도 마우스를 안 받게 (클릭·우클릭이 지도로 가야 함)
+  if (el.parentElement) el.parentElement.style.pointerEvents = 'none';
+  return { set(a, b) { ov.setPosition(new kakao.maps.LatLng(a, b)); }, remove() { ov.setMap(null); } };
+}
+function _llClient(lat, lng) {   // [lat,lng] → 화면 좌표
+  const r = document.getElementById('map').getBoundingClientRect();
+  const p = map.getProjection().containerPointFromCoords(new kakao.maps.LatLng(lat, lng));
+  return [r.left + p.x, r.top + p.y];
+}
+function _mapDragLock(on) { try { map.setDraggable(!on); } catch (e) {} }
+function _ctxObjAt(x, y) {   // 그 자리에 사진·마커·문자가 있는지
+  if (_textLabelAt(x, y)) return true;
+  return allItems.some(it => {
+    const mk = it.markerObj && it.markerObj.marker; if (!mk || !mk.getMap()) return false;
+    const p = mk.getPosition(), q = _llClient(p.getLat(), p.getLng()); return Math.hypot(q[0] - x, q[1] - y) <= 14;
+  });
+}
 function _ctxDot(lat, lng) {
   const ov = new kakao.maps.CustomOverlay({ map, position: new kakao.maps.LatLng(lat, lng), xAnchor: 0.5, yAnchor: 0.5, zIndex: 30,
     content: '<div style="width:12px;height:12px;background:#e53935;border:2px solid #fff;border-radius:50%;box-shadow:0 0 4px rgba(0,0,0,.6);pointer-events:none;"></div>' });
@@ -3901,6 +3923,7 @@ const resetPolylines=()=>{
 };
 
 const resetAll=()=>{
+  routeReset();   // 🧭 경로찾기·자르기·다시 찾기 중이던 것 정리 (mapcommon)
   parcelClear();   // 🟥 기다리던 토지 경계 조회 취소
   const hadKmz = allItems.some(i => i._srcKmz || i._live);
   markers.forEach(m=>{m.iw.close();m.marker.setMap(null);}); markers=[];

@@ -224,7 +224,9 @@ html,body{height:100%;margin:0;overflow:hidden;font-family:'맑은 고딕',sans-
 #address-display{position:static;background:rgba(0,0,0,.6);color:#fff;font-size:12px;padding:6px 10px;border-radius:5px;cursor:pointer;white-space:nowrap;max-width:440px;overflow:hidden;box-shadow:0 2px 6px rgba(0,0,0,.3);}
 #address-display:hover{background:rgba(0,0,0,.82);}
 /* 우측 상단 묶음 — 흰 상자(.controls) 아래에 배경 없는 버튼줄(#eraseRow)을 오른쪽 끝으로 */
-#ctrlWrap{position:absolute;top:10px;right:10px;z-index:2000;display:flex;flex-direction:column;align-items:flex-end;gap:6px;}
+#ctrlWrap{position:absolute;top:10px;right:10px;z-index:2000;display:flex;flex-direction:column;align-items:flex-end;gap:6px;pointer-events:none;}
+/* 도구 모음 아래 투명한 자리는 지도가 마우스를 받게 (map.html 과 같음, 2026-12-21) */
+#ctrlWrap .controls,#sideCol>*{pointer-events:auto;}
 /* stretch: 각 줄이 패널 폭(= 가장 긴 줄)에 맞춰 늘어난다 →
    윗줄 오른쪽에 남던 빈칸을 좌표표시창이 채운다 (#latlng-box 의 flex:1) */
 .controls{display:flex;flex-direction:column;align-items:stretch;gap:4px;background:#fff;padding:6px 8px;border-radius:5px;box-shadow:0 2px 6px rgba(0,0,0,.3);}
@@ -421,7 +423,7 @@ html,body{height:100%;margin:0;overflow:hidden;font-family:'맑은 고딕',sans-
       <button id="eraseUndoBtn" onclick="undoErase()" style="display:none;" title="방금 지운 것부터 하나씩 되살립니다">↩️ 되돌리기</button>
       <button id="eraseBtn" onclick="toggleEraseMode()" title="켜고 지도를 클릭하면 그 자리 근처 객체가 지워집니다 · 축소해서 누르면 근처 여러 개가 한 번에 · 버튼 다시 누르면 종료">🧽 지우개</button>
       <button onclick="resetLines()">선 초기화</button>
-      <button onclick="resetAll()">화면 초기화</button>
+      <button title="화면 초기화 (Ctrl+Delete)" onclick="resetAll()">화면 초기화</button>
       <button type="button" onclick="folderMenu(this)" title="폴더 지정 — 임시트랙 저장폴더(그린 선 자동저장) / 지적도 경로(지적도 버튼이 불러올 폴더) / 위치로 검색 폴더 / 항공영상 저장폴더">📁</button>
       <button onclick="openHelp()" title="도움말 (F1)">❓</button>
     </div>
@@ -1838,7 +1840,7 @@ function _offlineTileLayer(port,on,refresh){
 }
 function _viewLLBounds(){ const x=vmap.getView().calculateExtent(vmap.getSize()), a=fromMerc([x[0],x[1]]), b=fromMerc([x[2],x[3]]); return [a[1],a[0],b[1],b[0]]; }
 function _ctxLatLngAt(x,y){   // 화면 좌표 → [lat,lng]
-  const c=vmap.getCoordinateFromPixel(vmap.getEventPixel({clientX:x,clientY:y})); if(!c) return null;
+  const c=vmap.getCoordinateFromPixel(evtScaledPixel({clientX:x,clientY:y})); if(!c) return null;
   const ll=fromMerc(c); return [ll[1], ll[0]];
 }
 // 📐 DXF 내보내기용 KML (KMZ 와 같은 내용, 사진 파일 빼고). 선택 없음이면 null
@@ -1882,10 +1884,31 @@ function _trackSetParts(item, parts){
   renderList(); if(typeof updateTrackHighlights==='function') updateTrackHighlights();
   if(l._autoSave) autoSaveTrackV(item);
 }
+// 🚩 경로 지점 표시·끌기 어댑터 (mapcommon.js _routePinsSync, 2026-12-21)
+function _ctxPin(lat,lng,el){
+  el.style.margin='-11px 0 0 -11px';   // 가운데 맞춤 — center-center 는 처음 그릴 때 크기를 0 으로 재서 11px 어긋난다(실측)
+  const ov=new ol.Overlay({element:el,positioning:'top-left',stopEvent:false});
+  vmap.addOverlay(ov); ov.setPosition(toMerc(lng,lat));
+  if(el.parentElement){ el.parentElement.style.pointerEvents='none'; el.parentElement.style.zIndex=40; }
+  return { set(a,b){ ov.setPosition(toMerc(b,a)); }, remove(){ vmap.removeOverlay(ov); } };
+}
+function _llClient(lat,lng){   // [lat,lng] → 화면 좌표 (최대 줌 뒤 CSS 확대도 반영)
+  const p=vmap.getPixelFromCoordinate(toMerc(lng,lat)); if(!p) return null;
+  const r=vp.getBoundingClientRect();
+  return [r.left+p[0]*r.width/vp.offsetWidth, r.top+p[1]*r.height/vp.offsetHeight];
+}
+function _mapDragLock(on){ vmap.getInteractions().forEach(i=>{ if(i instanceof ol.interaction.DragPan) i.setActive(!on); }); }
+function _ctxObjAt(x,y){   // 그 자리에 사진·마커·문자가 있는지
+  const px=evtScaledPixel({clientX:x,clientY:y});
+  if(textLabelLyr&&textLabelLyr.getVisible()&&_textFeatAtV(px,vmap.getCoordinateFromPixel(px))) return true;
+  let hit=false;
+  vmap.forEachFeatureAtPixel(px,f=>{ if(!hit&&markers.some(m=>m.feat===f)) hit=true; });
+  return hit;
+}
 function _ctxDot(lat,lng){
   const el=document.createElement('div');
-  el.style.cssText='width:12px;height:12px;background:#e53935;border:2px solid #fff;border-radius:50%;box-shadow:0 0 4px rgba(0,0,0,.6);pointer-events:none;';
-  const ov=new ol.Overlay({element:el,positioning:'center-center',stopEvent:false});
+  el.style.cssText='width:12px;height:12px;background:#e53935;border:2px solid #fff;border-radius:50%;box-shadow:0 0 4px rgba(0,0,0,.6);pointer-events:none;box-sizing:content-box;margin:-8px 0 0 -8px;';
+  const ov=new ol.Overlay({element:el,positioning:'top-left',stopEvent:false});   // center-center 는 처음에 8px 어긋남
   vmap.addOverlay(ov); ov.setPosition(toMerc(lng,lat));
   return { remove(){ vmap.removeOverlay(ov); } };
 }
@@ -3192,6 +3215,8 @@ function copyAndMark(){
 /* 초기화 */
 function resetLines(){polylines.forEach(l=>removeLyr(l));polylines=[];clearTextLabelsV();allItems=allItems.filter(i=>i.type!=='track');if(drawing)endDraw();renderList();}
 function resetAll(){
+  if(drawing){drawCoords=[];endDraw();}   // 그리던 선은 버린다(예전엔 초기화 뒤 목록에 트랙으로 남았음)
+  routeReset();   // 🧭 경로찾기·자르기·다시 찾기 중이던 것 정리 (mapcommon)
   parcelClear();   // 🟥 기다리던 토지 경계 조회 취소
   closeAllPopups();closeInputOv();stopRoadviewPick();
   markers.forEach(m=>removeLyr(m.lyr));markers=[];
@@ -3201,7 +3226,7 @@ function resetAll(){
   if(window.__removeLive)window.__removeLive();
   clearLivePreview();
   allItems=[];selectedItems.clear();anchorIdx=-1;lastClickedIdx=-1;
-  if(drawing)endDraw();movingMk=null;locCount=0;trackCounter=0;
+  movingMk=null;locCount=0;trackCounter=0;
   if(searchMarker){vmap.removeLayer(searchMarker.lyr);searchMarker=null;}
   clearPreview();renderList();
   if(window.__wsSend)window.__wsSend({type:'reset_live_broadcast'});   // 같은 파일을 다시 고르면 다시 뜨게
