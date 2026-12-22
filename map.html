@@ -3423,6 +3423,45 @@ function _viewSave() { return { c: map.getCenter(), l: map.getLevel() }; }
 function _viewRestore(v) { if (!v) return; map.setLevel(v.l); map.setCenter(v.c); }
 // 웹메르카토르 줌 어림 — 카카오 레벨 1 ≈ z19 (지도저장 줌 기본값용)
 function _viewZoomWM() { return 20 - map.getLevel(); }
+// 🛰 저장 영상 우선 모드 어댑터 (mapcommon _mbSync, 2026-12-15)
+//  · 스카이뷰·하이브리드일 때 저장 파일의 카카오 위성(kakao_sky_hd → kakao_sky)·지명(하이브리드만, kakao_hybrid_hd → kakao_hybrid)을
+//    덧층(kakao.maps.Tileset getTile)으로 위에 깐다. 파일에 없으면 서버가 받아 넣고 돌려줌(dl, 받는 건 가벼운 일반판).
+//  · getTile(x, y, z) 의 숫자 = 카카오 타일 주소 그대로(/L{z}/{y}/{x}, 2026-12-15 실측) = 지도다운로더 jty_layers 의 열·행·레벨.
+//  · 카카오 기본 지도는 끌 수 없어 밑에서 계속 받지만, 덧층이 바로 덮는다. 못 구한 타일은 비워 두어 밑의 인터넷 영상이 보인다.
+const _MB_PROV = 'kakao';
+const _MB_TILE_RE = /map\d*\.(kakaocdn|daumcdn)\.net\/map_skyview|mts\.(kakaocdn|daumcdn)\.net\/api\/v1\/tile\//;
+function _mbHasData(info) { const L = (info && info.layers) || {}; return (L.kakao_sky_hd || 0) + (L.kakao_sky || 0) > 0; }
+let _kkFastSig = '', _kkFastAdded = [];
+function _kkMbTileset(lays, dl) {
+  return new kakao.maps.Tileset({ width: 256, height: 256, minZoom: 0, maxZoom: 14,
+    getTile: function (x, y, z) {
+      const img = document.createElement('img');
+      img.style.cssText = 'width:256px;height:256px;display:block;';
+      img.style.visibility = 'hidden';
+      _tileFetch(z, x, y, d => { if (d) { img.src = d; img.style.visibility = ''; } }, { lays: lays, dl: dl });
+      return img;
+    } });
+}
+function _mbFastApply(on) {
+  if (typeof map === 'undefined' || !map || !map.getMapTypeId || !window.kakao) return;
+  const T = kakao.maps.MapTypeId, t = map.getMapTypeId();
+  const sky = on && (t === T.SKYVIEW || t === T.HYBRID), hyb = sky && t === T.HYBRID;
+  const sig = sky ? (hyb ? 'H' : 'S') : '';
+  if (sig === _kkFastSig) return;
+  _kkFastSig = sig;
+  _kkFastAdded.forEach(n => { try { map.removeOverlayMapTypeId(T[n]); } catch (e) {} });
+  _kkFastAdded = [];
+  if (!sky) return;
+  if (!T.JTYMBSKY) {
+    kakao.maps.Tileset.add('JTYMBSKY', _kkMbTileset(['kakao_sky_hd', 'kakao_sky'], 'kakao_sky'));
+    kakao.maps.Tileset.add('JTYMBHYB', _kkMbTileset(['kakao_hybrid_hd', 'kakao_hybrid'], 'kakao_hybrid'));
+  }
+  _kkFastAdded = hyb ? ['JTYMBSKY', 'JTYMBHYB'] : ['JTYMBSKY'];
+  _kkFastAdded.forEach(n => map.addOverlayMapTypeId(T[n]));
+  // 지형·지적 덧층은 저장 영상 위로 다시 올림
+  try { if (typeof _terrainOn !== 'undefined' && _terrainOn) { map.removeOverlayMapTypeId(T.TERRAIN); map.addOverlayMapTypeId(T.TERRAIN); } } catch (e) {}
+  try { if (typeof _cadastralOn !== 'undefined' && _cadastralOn) { map.removeOverlayMapTypeId(T.USE_DISTRICT); map.addOverlayMapTypeId(T.USE_DISTRICT); } } catch (e) {}
+}
 function _viewLLBounds() { const b = map.getBounds(), sw = b.getSouthWest(), ne = b.getNorthEast(); return [sw.getLat(), sw.getLng(), ne.getLat(), ne.getLng()]; }
 function _ctxLatLngAt(x, y) {   // 화면 좌표 → [lat,lng]
   const r = document.getElementById('map').getBoundingClientRect();

@@ -1018,7 +1018,7 @@ window.onload = () => {
   openSidebar();   // 지도 열릴 때 사이드바를 기본으로 펼친 상태로
 };
 
-function chgMapType(t) { if (vmap) { vmap.setBasemapType(vw.ol3.BasemapType[t]); try { _vwHookBase(); } catch (e) {} } }   // 새로 깔린 OSM 층도 바로 끔
+function chgMapType(t) { if (vmap) { vmap.setBasemapType(vw.ol3.BasemapType[t]); try { _vwHookBase(); } catch (e) {} try { if (typeof _mbSync === 'function') _mbSync(); } catch (e) {} } }   // 새로 깔린 OSM 층도 바로 끔
 
 /* ════════════════════════════════════
    연도별 항공사진 (국토지리정보원 국토정보플랫폼)
@@ -1819,6 +1819,7 @@ function _vwBaseLoaded(z,x,y){
 }
 setInterval(()=>{ try{ if(typeof vmap!=='undefined'&&vmap) _vwHookBase(); }catch(e){} },1000);   // 지도 열리자마자·지도 종류 바꿀 때 새 배경 소스도 기록
 function _offlineTileLayer(port,on,refresh){
+  if(on && _vwFastLyrs.length){ if(_offTileLyr){ vmap.removeLayer(_offTileLyr); _offTileLyr=null; } return; }   // 저장 영상 우선 중엔 아래 층들이 대신
   if(!on){ if(_offTileLyr){ vmap.removeLayer(_offTileLyr); _offTileLyr=null; } return; }
   if(_offTileLyr && !refresh) return;
   if(_offTileLyr) vmap.removeLayer(_offTileLyr);
@@ -1827,13 +1828,59 @@ function _offlineTileLayer(port,on,refresh){
     tileLoadFunction:function(tile,u){
       const img=tile.getImage(), m=/(\d+)\/(\d+)\/(\d+)/.exec(u); if(!m){ img.src=TILE_EMPTY; return; }
       const z=+m[1],x=+m[2],y=+m[3];
-      const go=()=>_tileFetch(z,x,y,d=>{ img.src=d||TILE_EMPTY; });
+      const go=(slow)=>_tileFetch(z,x,y,d=>{ img.src=d||TILE_EMPTY; if(d&&slow&&typeof _mbSlowHit==='function') _mbSlowHit(TILE_WAIT_MS); });
       if(top) go();
-      else setTimeout(()=>{ if(_vwBaseLoaded(z,x,y)) img.src=TILE_EMPTY; else go(); },TILE_WAIT_MS);
+      else setTimeout(()=>{ if(_vwBaseLoaded(z,x,y)) img.src=TILE_EMPTY; else go(true); },TILE_WAIT_MS);   // 1초 안에 인터넷 영상이 안 와 저장 영상을 씀 = 느림 1회
     }});
   _offTileLyr=new ol.layer.Tile({source:src,zIndex:50});
   vmap.addLayer(_offTileLyr);
   _vwHookBase();
+}
+// 🛰 저장 영상 우선 모드 어댑터 (mapcommon _mbSync, 2026-12-15)
+//  · 항공사진·하이브리드일 때: 브이월드 SDK 의 인터넷 위성(zIndex 1)·지명(zIndex 2) 층을 끄고(받지 않음) 같은 자리에 저장 영상 층을 깐다.
+//    지명 층은 하이브리드일 때만. 파일에 없는 타일은 서버가 받아 넣고 돌려줌(dl). 일반·백지·야간 지도는 건드리지 않음.
+//  · SDK 층 구별은 타일 주소(…/2d/Satellite/…, …/2d/Hybrid/…) — 층 객체가 지도 종류를 바꿔도 남아 있을 수 있어 매번 본다.
+const _MB_PROV='vw';
+const _MB_TILE_RE=/vworld\.kr(:\d+)?\/2d\/(Satellite|Hybrid|Base|white|midnight)\/|\/req\/wmts\/1\.0\.0\/[^/]+\/(Satellite|Hybrid|Base)\//;
+function _mbHasData(info){ return !!(info&&info.count>0); }
+let _vwFastLyrs=[], _vwFastSig='';
+function _vwSdkKind(l){   // 'Satellite' | 'Hybrid' | 그 밖 ''
+  if(l._jtyKind!==undefined) return l._jtyKind;
+  let k=''; try{ const f=l.getSource().getTileUrlFunction(); const u=String(f([10,872,-404],1,vmap.getView().getProjection())||'');
+    const m=/\/(Satellite|Hybrid)\//.exec(u); k=m?m[1]:''; }catch(e){}
+  if(k) l._jtyKind=k;   // 못 알아내면 다음에 다시
+  return k;
+}
+function _vwMbLayer(lay,zi){
+  const src=new ol.source.XYZ({url:'jty:{z}/{x}/{y}',maxZoom:19,
+    tileLoadFunction:function(tile,u){
+      const img=tile.getImage(), m=/(\d+)\/(\d+)\/(\d+)/.exec(u); if(!m){ img.src=TILE_EMPTY; return; }
+      _tileFetch(+m[1],+m[2],+m[3],d=>{ img.src=d||TILE_EMPTY; },{lays:[lay],dl:lay});
+    }});
+  const l=new ol.layer.Tile({source:src,zIndex:zi}); l._jtyFast=true; return l;
+}
+function _mbFastApply(on){
+  if(typeof vmap==='undefined'||!vmap||!vmap.getLayers) return;
+  const t=(document.getElementById('mapType')||{}).value||'';
+  const photo=on&&(t==='PHOTO'||t==='PHOTO_HYBRID'), hyb=photo&&t==='PHOTO_HYBRID';
+  const sig=photo?(hyb?'H':'P'):'';
+  // SDK 인터넷 층 끄기/켜기 (매초 — SDK 가 지도 종류를 바꾸며 다시 켤 수 있음)
+  vmap.getLayers().getArray().forEach(l=>{
+    if(l._jtyFast||l===_offTileLyr||!(l instanceof ol.layer.Tile)) return;
+    const k=_vwSdkKind(l); if(!k) return;
+    const hide=photo&&(k==='Satellite'||(k==='Hybrid'&&hyb));
+    if(hide){ if(l.getVisible()){ l.setVisible(false); l._jtyHid=true; } }
+    else if(l._jtyHid){ l._jtyHid=false; if(!l.getVisible()) l.setVisible(true); }
+  });
+  if(sig===_vwFastSig) return;
+  _vwFastSig=sig;
+  _vwFastLyrs.forEach(l=>vmap.removeLayer(l)); _vwFastLyrs=[];
+  if(photo){
+    _vwFastLyrs.push(_vwMbLayer('vw_sat',1));
+    if(hyb) _vwFastLyrs.push(_vwMbLayer('vw_hybrid',2));
+    _vwFastLyrs.forEach(l=>vmap.addLayer(l));
+  }
+  if(typeof _offlineTileLayer==='function') _offlineTileLayer(TILE_PORT,!!(_tileInfo&&_tileInfo.count),true);   // 대기 층(zIndex 50) 정리·되살림
 }
 function _viewLLBounds(){ const x=vmap.getView().calculateExtent(vmap.getSize()), a=fromMerc([x[0],x[1]]), b=fromMerc([x[2],x[3]]); return [a[1],a[0],b[1],b[0]]; }
 function _ctxLatLngAt(x,y){   // 화면 좌표 → [lat,lng]

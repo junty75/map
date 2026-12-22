@@ -4286,7 +4286,7 @@ window.__onTileMsg = function(d){
     if (typeof _offlineTileLayer === 'function') _offlineTileLayer(TILE_PORT, d.count > 0, !!d.switched);
   } else if (d.type === 'tile_data') {
     const cb = _tileReqCb[d.id]; delete _tileReqCb[d.id];
-    if (cb) cb(d.d ? 'data:image/jpeg;base64,' + d.d : null);
+    if (cb) cb(d.d ? (d.d.slice(0, 5) === 'iVBOR' ? 'data:image/png;base64,' : 'data:image/jpeg;base64,') + d.d : null);
   } else if (d.type === 'tile_files') {
     _tileMenuFill(d);
   } else if (d.type === 'tile_auto_stat') {
@@ -4389,7 +4389,8 @@ function saveMapTiles(){
 //  · 🗺 맵선택 버튼 → 저장폴더의 .mbtiles 목록에서 쓸 파일 고르기 / 새 파일 / 자동 저장 켜기·끄기 / (브이월드) 저장 영상 맨 위에 보기 / 저장폴더 바꾸기
 //  · 자동 저장: 화면이 바뀌면 보이는 범위의 타일 번호(지금 줌부터 줌 6까지)를 서버로 → 없는 건 받아 넣고 30일 지난 건 새로 받아 바꿈(서버 tile_auto)
 //  · 설정: localStorage jty_tile_auto ('0' = 끔, 기본 켬), jty_tile_top ('1' = 저장 영상 맨 위, 브이월드만)
-function _tileAutoOn(){ try { return localStorage.getItem('jty_tile_auto') !== '0'; } catch (e) { return true; } }
+//  2026-12-22 사용자 요청: 기본 켬 — 예전 키(jty_tile_auto)에 남은 '끔'은 한 번 무시하고 새 키 jty_tile_auto2 로 기억
+function _tileAutoOn(){ try { return localStorage.getItem('jty_tile_auto2') !== '0'; } catch (e) { return true; } }
 function _tileTop(){ try { return localStorage.getItem('jty_tile_top') === '1'; } catch (e) { return false; } }
 function _wmTile(lon, lat, z){
   const n = Math.pow(2, z), la = Math.max(-85.05, Math.min(85.05, lat)) * Math.PI / 180;
@@ -4448,6 +4449,9 @@ function _tileMenuFill(d){
   h += '<label style="' + row + '"><input type="checkbox" class="tm-auto"' + (_tileAutoOn() ? ' checked' : '') + '> 보는 화면 자동 저장 (없으면 추가 · 30일 지나면 갱신)</label>';
   if (typeof _offlineTileLayer === 'function')
     h += '<label style="' + row + '"><input type="checkbox" class="tm-top"' + (_tileTop() ? ' checked' : '') + '> 저장 영상을 맨 위에 보기 (끄면 인터넷 영상이 1초 안에 안 올 때만 보임)</label>';
+  if (typeof _mbFastApply === 'function')
+    h += '<label style="' + row + '"><input type="checkbox" class="tm-fast"' + (_mbFastOn() ? ' checked' : '') + '> 저장 영상 우선 — 인터넷 지도 대신 저장 영상만 (없는 곳은 받아서 저장)'
+      + '<br><span style="color:#888;font-size:12px;margin-left:20px;">기본 켬 · 저장 파일에 그 지도가 없으면 인터넷 지도 · 끄면 다시 켤 때까지 꺼짐</span></label>';
   if (_tileAutoStat) h += '<div style="padding:2px 14px 4px;color:#888;font-size:12px;">이번 실행 자동 저장: 새로 ' + _tileAutoStat.saved.toLocaleString() + ' · 갱신 ' + _tileAutoStat.updated.toLocaleString() + '장</div>';
   h += '<div style="border-top:1px solid #eee;margin:4px 0;"></div>';
   h += '<button type="button" class="tm-dir" style="' + row + '">📁 저장폴더 ' + (d.dir ? '바꾸기' : '지정') + '</button>';
@@ -4463,14 +4467,76 @@ function _tileMenuFill(d){
     const n = prompt('새 저장 파일 이름 (예: 장수군_2026)', '');
     if (n && n.trim()) window.__wsSend({ type: 'tile_use', name: n.trim() });
   };
-  m.querySelector('.tm-auto').onchange = e => { try { localStorage.setItem('jty_tile_auto', e.target.checked ? '1' : '0'); } catch (er) {} _tileAutoLast = ''; };
+  m.querySelector('.tm-auto').onchange = e => { try { localStorage.setItem('jty_tile_auto2', e.target.checked ? '1' : '0'); } catch (er) {} _tileAutoLast = ''; };
   const tp = m.querySelector('.tm-top');
   if (tp) tp.onchange = e => {
     try { localStorage.setItem('jty_tile_top', e.target.checked ? '1' : '0'); } catch (er) {}
     _offlineTileLayer(TILE_PORT, !!(_tileInfo && _tileInfo.count), true);
   };
   m.querySelector('.tm-dir').onclick = () => { _tileMenuClose(); setTileDir(); };
+  const fs = m.querySelector('.tm-fast');
+  if (fs) fs.onchange = e => _mbFastSet(e.target.checked, e.target.checked ? '직접 켬' : '');
 }
+
+// ══════════════════════════════════════════════════
+//  🛰 저장 영상 우선 모드 (2026-12-15 사용자 요청: '지도 이미지 표시가 너무 늦음')
+//  · 인터넷 지도 타일이 느리게 오면(MB_SLOW_MS 넘게 걸린 타일이 MB_SLOW_N 장, 최근 MB_SLOW_WIN 안) 저장 영상(.mbtiles)만 쓰는 모드로 바꾼다.
+//    판단 = 브라우저 Resource Timing(PerformanceObserver) — 지도 SDK 가 받는 타일 그림의 걸린 시간.
+//  · 한 번 켜지면 브라우저를 다시 켤 때까지 유지: localStorage 'jty_mbfast_<카카오|브이월드>' = 마지막으로 살아 있던 시각,
+//    열린 지도창이 1분마다 갱신 → 지도창이 모두 닫힌 지 MB_FAST_ALIVE_MS(10분) 지나면 풀림(브라우저 종료를 직접 알 수 없어서).
+//  · 켜져 있으면 페이지 어댑터 _mbFastApply(true) 가 저장 영상 층을 깔고(브이월드는 인터넷 위성·지명 층을 끔),
+//    타일마다 ws tile_get { lays, dl } — 파일에 없으면 서버가 받아 파일에 넣고 돌려준다(사진위치표시 tile_get_dl).
+//  · 서버가 끊기거나 저장 파일에 그 지도 영상이 없으면 저절로 인터넷 지도로(_mbFastApply(false)).
+//  · 🗺 맵선택 메뉴에서 직접 켜고 끌 수 있다. 끄면 이 창에서는 다시 저절로 켜지지 않는다.
+//  페이지 어댑터: _MB_PROV ('kakao' | 'vw') · _mbHasData(info) · _mbFastApply(on) · _MB_TILE_RE (인터넷 타일 주소)
+// ══════════════════════════════════════════════════
+var MB_SLOW_MS = 1500, MB_SLOW_N = 4, MB_SLOW_WIN = 30000, MB_FAST_ALIVE_MS = 10 * 60 * 1000;
+var _mbSlowTimes = [], _mbUserOff = false, _mbApplied = null;
+function _mbKey(){ return 'jty_mbfast_' + (typeof _MB_PROV === 'string' ? _MB_PROV : 'map'); }
+//  2026-12-22 사용자 요청: 기본 켬 — 맵선택에서 직접 끈 경우만 끔('jty_mbfast_off_<지도>' = '1', 다시 켤 때까지 유지).
+//  저장 파일에 그 지도 영상이 없거나 서버가 끊기면 예전처럼 저절로 인터넷 지도(_mbCan).
+function _mbOffKey(){ return 'jty_mbfast_off_' + (typeof _MB_PROV === 'string' ? _MB_PROV : 'map'); }
+function _mbFastOn(){
+  try { return localStorage.getItem(_mbOffKey()) !== '1'; } catch (e) { return true; }
+}
+function _mbFastSet(on, why){
+  try { if (on) { localStorage.setItem(_mbKey(), String(Date.now())); localStorage.removeItem(_mbOffKey()); }
+        else { localStorage.removeItem(_mbKey()); localStorage.setItem(_mbOffKey(), '1'); } } catch (e) {}
+  _mbUserOff = !on;
+  if (!on) _mbSlowTimes = [];
+  if (on) _tileBadge('🛰 저장 영상 우선' + (why ? ' (' + why + ')' : '') + ' — 저장 파일의 영상을 바로 보여 주고, 없는 곳만 받아 저장합니다');
+  else _tileBadge('🛰 저장 영상 우선 끔 — 인터넷 지도');
+  _mbSync();
+}
+function _mbCan(){ return _tileSrvOk() && !!_tileInfo && typeof _mbHasData === 'function' && _mbHasData(_tileInfo); }
+function _mbSync(){
+  if (typeof _mbFastApply !== 'function') return;
+  const want = _mbFastOn() && _mbCan();
+  try { _mbFastApply(want); } catch (e) { console.warn('저장 영상 우선', e); }
+  _mbApplied = want;
+}
+function _mbSlowHit(ms){
+  if (_mbUserOff || _mbFastOn() || !_mbCan()) return;
+  const now = Date.now();
+  _mbSlowTimes.push(now);
+  _mbSlowTimes = _mbSlowTimes.filter(t => now - t < MB_SLOW_WIN);
+  if (_mbSlowTimes.length >= MB_SLOW_N) {
+    console.log('인터넷 지도 타일이 느림(' + Math.round(ms) + 'ms 등 ' + _mbSlowTimes.length + '장) → 저장 영상 우선');
+    _mbFastSet(true, '인터넷 지도가 느려 자동으로 켬');
+  }
+}
+try {
+  new PerformanceObserver(function(list){
+    if (typeof _MB_TILE_RE === 'undefined') return;
+    list.getEntries().forEach(function(e){
+      if (e.duration > MB_SLOW_MS && _MB_TILE_RE.test(e.name)) _mbSlowHit(e.duration);
+    });
+  }).observe({ type: 'resource', buffered: true });
+} catch (e) {}
+setInterval(function(){
+  if (_mbFastOn()) { try { localStorage.setItem(_mbKey(), String(Date.now())); } catch (e) {} }   // 살아 있음
+}, 60000);
+setInterval(_mbSync, 1000);
 
 // ── 저장 영상 타일을 웹소켓으로 받기 (2026-10-18) ──
 //  깃허브(https) 페이지에서는 크롬이 http://127.0.0.1:8766 그림을 막는다(혼합 콘텐츠 + 로컬 네트워크 접근 — 실측).
@@ -4478,13 +4544,17 @@ function _tileMenuFill(d){
 //  웹소켓이 없으면(오프라인 로컬 페이지 등) 같은 출처인 로컬 HTTP 주소로.
 var _tileReqSeq = 0, _tileReqCb = {};
 var TILE_EMPTY = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
-function _tileFetch(z, x, y, cb){
+//  opt = { lays: 찾을 층 순서(없으면 브이월드 위성), dl: 파일에 없으면 서버가 인터넷에서 받아 넣을 층 } (2026-12-15)
+function _tileFetch(z, x, y, cb, opt){
   if (_tileSrvOk()) {
     const id = ++_tileReqSeq;
     _tileReqCb[id] = cb;
-    setTimeout(() => { if (_tileReqCb[id]) { delete _tileReqCb[id]; cb(null); } }, 15000);
-    window.__wsSend({ type: 'tile_get', z: z, x: x, y: y, id: id });
-  } else if (location.hostname === '127.0.0.1' || location.hostname === 'localhost') {
+    setTimeout(() => { if (_tileReqCb[id]) { delete _tileReqCb[id]; cb(null); } }, opt && opt.dl ? 25000 : 15000);
+    const m = { type: 'tile_get', z: z, x: x, y: y, id: id };
+    if (opt && opt.lays) m.lays = opt.lays;
+    if (opt && opt.dl) m.dl = opt.dl;
+    window.__wsSend(m);
+  } else if (!(opt && opt.lays) && (location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {
     cb('http://127.0.0.1:' + TILE_PORT + '/tile/' + z + '/' + x + '/' + y);
   } else cb(null);
 }
