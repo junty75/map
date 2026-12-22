@@ -2394,12 +2394,16 @@ function mkPhotoSelImg() {
   );
 }
 // 선택된 사진 마커만 강조 이미지로, 나머지는 파란 원으로 복원
+// 사진에 위치 기록용 초록 점이 아직 지도에 붙어 있나 (점이 지워지면 — 확인·⬇삽입·초기화 — 저절로 보통 사진)
+function _hasPlaceHelper(i) { try { return !!(i && i._placeHelper && i._placeHelper.getMap()); } catch (e) { return false; } }
 let _selPhotoItem = null;   // 지금 강조된(주황) 사진 — 길게 누르기에서 겹친 사진 중 이것을 먼저 잡는다
 function highlightPhotoMarkers(selItem) {
   _selPhotoItem = selItem || null;
   allItems.forEach(i => {
     if (i.type === 'photo' && i.markerObj && i.markerObj.marker) {
-      const on = (i === selItem);
+      // 초록 점(위치 기록)이 붙은 임시 사진은 주황 강조를 안 한다 — 주황 원이 초록 점 위를 덮어
+      //   끌면 사진만 옮겨지고 초록 점은 남았다(2026-12-22, 두 번 끌어야 했음)
+      const on = (i === selItem) && !_hasPlaceHelper(i);
       try { i.markerObj.marker.setImage(on ? mkPhotoSelImg() : MARKER_IMG_BLUE()); i.markerObj.marker.setZIndex(on ? 10001 : 0); } catch(e) {}   // 선택 마커는 항상 맨 앞 (임시사진 초록마커 10000보다 위)
     }
   });
@@ -3606,7 +3610,7 @@ function _trackItemsOn(items) {
     const r = mapEl.getBoundingClientRect(), proj = map.getProjection(), out = [];
     allItems.forEach(it => {
       const mk = it.type === 'photo' && it.markerObj && it.markerObj.marker;
-      if (!mk || !mk.getMap()) return;
+      if (!mk || !mk.getMap() || _hasPlaceHelper(it)) return;   // 초록 점이 붙은 사진은 초록 점 끌기로(사진·점 함께)
       const p = proj.containerPointFromCoords(mk.getPosition());
       const d = Math.hypot(r.left + p.x - cx, r.top + p.y - cy);
       if (d <= HIT) out.push({ it, mk, d });
@@ -6216,6 +6220,8 @@ window.onload=()=>{
             });
 
             liveOvs.push(dragMarker, ringOv);
+            photoItem._placeHelper = dragMarker;   // 주황 강조·사진 길게 누르기 대신 초록 점 끌기(사진·점 함께)
+            if (photoMarker) { try { photoMarker.setImage(MARKER_IMG_BLUE()); photoMarker.setZIndex(0); } catch (er) {} }
 
             let originalPos = latlng;
             kakao.maps.event.addListener(dragMarker, 'dragstart', () => {
@@ -6352,6 +6358,8 @@ window.onload=()=>{
               if (photoMarker) selectItemByMarker(photoMarker);
             });
             recordHelpers.push(dragMarker, ringOv);
+            photoEntry._placeHelper = dragMarker;   // 주황 강조·사진 길게 누르기 대신 초록 점 끌기
+            if (photoMarker) { try { photoMarker.setImage(MARKER_IMG_BLUE()); photoMarker.setZIndex(0); } catch (er) {} }
 
             let originalPos = pos;
             const sendGps = (a, bb) => {
