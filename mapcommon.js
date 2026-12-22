@@ -3316,26 +3316,85 @@ async function _elePrepare(lines){
 }
 
 // ══════════════════════════════════════════════════
-//  🟥 검색한 토지 경계 — 주소를 검색하면 그 점이 든 필지를 빨간 면 트랙으로 목록에 넣는다 (2026-10-16)
-//   · 필지 모양은 PC 서버(사진위치표시.py)가 연속지적도 SHP(GRS80 중부)에서 찾아 준다: ws 'parcel_at' → 'parcel'.
-//     서버가 없으면(깃허브 공개 페이지만 연 경우) 표시하지 않는다.
-//   · 트랙 이름 = 찾은 주소(목록 주소칸과 같은 줄임). 일반 트랙처럼 선택·색 변경·지우기·KMZ 저장이 된다.
-//     같은 필지를 다시 검색하면 새로 넣지 않는다. 리·동만 검색한 경우(카카오 address_type REGION)는 건너뛴다.
-//   · 주소칸은 테두리 꼭짓점(옆 필지일 수 있음)이 아니라 검색한 지점으로 조회한다(item._addrPt).
-//   · 페이지 어댑터: _parcelAddTrack(rings[[[lat,lng],..],..], name, [lat,lng]) → 'added' | 'dup'
+//  🔎 검색 표시 — 핀 + 토지 경계 + 말풍선 (2026-12-22, 웹캐드 map.js M.markTag 와 같은 방식)
+//   · 주소·지명을 검색하면 그 자리에 핀, 그 점이 든 필지 경계(빨강 + 흰 테두리 + 옅은 면)를 임시로 그리고
+//     핀 위에 말풍선(이름 · 지번 · 도로명 · 면적)을 띄운다. 목록에는 넣지 않는다(예전 2026-10-16~ 은 목록 트랙).
+//   · 말풍선 × = 핀·경계·말풍선 모두 지움(searchClear). 지도 빈 곳 클릭 = 말풍선만 닫힘, 핀을 누르면 다시 열림.
+//     핀 우클릭 = 모두 지움(예전처럼). 새로 검색하면 바뀜, 화면 초기화(Ctrl+Delete)로도 지움.
+//   · 경계: ① PC 서버(사진위치표시) 연속지적도 SHP — ws 'parcel_at' → 'parcel'
+//           ② 서버가 없거나 SHP 에 없으면 브이월드 연속지적(LP_PA_CBND_BUBUN, 점 필터, JSONP)
+//     리·동만 검색한 경우(카카오 address_type REGION)는 경계 없이 핀·말풍선만.
+//   · 페이지 어댑터: _srchMarkerPut(lat,lng) / _srchMarkerErase() · _srchParcelDraw(rings[[[lat,lng]..]..]) / _srchParcelErase()
+//                    _srchTagPut(el, lat, lng) / _srchTagErase() — 핀 클릭은 srchTagToggle(), 지도 빈 곳 클릭은 srchTagClose()
 // ══════════════════════════════════════════════════
-var _parcelSeq = 0, _parcelName = '', _parcelPt = null, _parcelNoSrvSaid = false, _parcelNoShpSaid = false;
+var _parcelSeq = 0, _srch = null, _srchTagEl = null;
 var PARCEL_STYLE = { color: '#FF0000', width: 4, fill: '#FF0000', fillOpacity: 0.15,
-  liveFillOpacity: 0.1 };   // 엑셀 PNU 셀 임시 경계 채움(살짝만 — 2026-11-20 사용자 요청), 테두리는 그대로
-function parcelShowAt(lat, lng, atype, name){
-  parcelClear();
-  if (atype === 'REGION') return;
-  if (!(window.__wsReady && window.__wsReady())) {
-    if (!_parcelNoSrvSaid) { _parcelNoSrvSaid = true; showSaveStatus('토지 경계 표시는 PC 서버(사진위치표시) 연결 때만 됩니다', false); }
-    return;
+  liveFillOpacity: 0.1 };   // 검색·엑셀 PNU 셀 임시 경계 채움(살짝만 — 2026-11-20 사용자 요청), 테두리는 그대로
+function _srchEsc(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+// d = 검색 결과 { name, addr, road, lat, lng, atype } (브이월드 검색은 lat·lng 만), q = 입력한 글자
+function searchShow(d, q){
+  searchClear();
+  const addr = sanJoin(d.addr || ''), road = d.road || '';
+  _srch = { lat: d.lat, lng: d.lng, title: d.name || addr || road || q || '검색한 위치',
+            addr: addr, road: road, area: 0, rings: null, wait: d.atype !== 'REGION', open: true };
+  try { _srchMarkerPut(d.lat, d.lng); } catch (e) { console.warn(e); }
+  _srchTagRender();
+  parcelShowAt(d.lat, d.lng, d.atype);
+}
+function searchClear(){
+  _parcelSeq++;
+  if (!_srch && !_srchTagEl) return;
+  _srch = null;
+  try { _srchMarkerErase(); } catch (e) {}
+  try { _srchParcelErase(); } catch (e) {}
+  try { _srchTagErase(); } catch (e) {}
+  _srchTagEl = null;
+}
+function srchTagToggle(on){
+  if (!_srch) return;
+  _srch.open = on == null ? !_srch.open : !!on;
+  _srchTagRender();
+}
+function srchTagClose(){ if (_srch && _srch.open) srchTagToggle(false); }
+function _srchTagRender(){
+  const S = _srch; if (!S) return;
+  if (!_srchTagEl) {
+    // 크기 0 인 바깥 상자 = 핀 자리, 말풍선은 그 위 가운데(translateX -50%) — 글자 길이가 바뀌어도 꼬리가 핀을 가리킴.
+    //   핀 높이만큼 띄우는 값은 페이지가 --srch-up 으로 준다
+    const box = document.createElement('div');
+    box.style.cssText = 'position:relative;width:0;height:0;';
+    const el = document.createElement('div');
+    el.className = 'jty-srchtag';
+    box.appendChild(el);
+    el.style.cssText = 'position:absolute;left:0;bottom:var(--srch-up,12px);transform:translateX(-50%);background:#fff;border:1px solid #c0392b;border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,.35);'
+      + 'padding:4px 8px 5px;font:12px/1.45 "맑은 고딕",sans-serif;color:#222;white-space:nowrap;max-width:360px;cursor:default;';
+    el.innerHTML = '<div style="display:flex;align-items:center;gap:8px;font-weight:bold;font-size:13px;">'
+      + '<span class="t" style="overflow:hidden;text-overflow:ellipsis;"></span>'
+      + '<button type="button" title="닫기 — 검색 핀과 토지 경계도 지움" style="margin-left:auto;border:none;background:none;font-size:16px;line-height:1;cursor:pointer;color:#666;padding:0 0 0 4px;">×</button></div>'
+      + '<div class="r"></div>'
+      + '<div style="position:absolute;left:50%;bottom:-7px;width:12px;height:12px;margin-left:-6px;background:#fff;border-right:1px solid #c0392b;border-bottom:1px solid #c0392b;transform:rotate(45deg);"></div>';
+    ['mousedown', 'pointerdown', 'click', 'dblclick', 'contextmenu', 'touchstart', 'wheel'].forEach(t => el.addEventListener(t, ev => ev.stopPropagation()));
+    el.querySelector('button').onclick = ev => { ev.preventDefault(); ev.stopPropagation(); searchClear(); };
+    _srchTagEl = el;
+    try { _srchTagPut(box, S.lat, S.lng); } catch (e) { console.warn(e); }
   }
-  _parcelName = String(name || '').trim(); _parcelPt = [lat, lng];   // 검색 지점(필지 안) — 주소칸도 이 점으로
-  window.__wsSend({ type: 'parcel_at', reqid: 'p' + _parcelSeq, lat: lat, lng: lng });
+  const el = _srchTagEl;
+  el.querySelector('.t').textContent = S.title;
+  const rows = [];
+  if (S.addr && S.addr !== S.title) rows.push(['지번', S.addr]);
+  else if (!S.addr && S.wait) rows.push(['지번', '찾는 중…']);
+  if (S.road && S.road !== S.title) rows.push(['도로명', S.road]);
+  if (S.area) rows.push(['면적', _parcelFmtArea(S.area)]);
+  el.querySelector('.r').innerHTML = rows.map(r => '<div><b style="color:#c0392b;margin-right:6px;">' + r[0] + '</b>' + _srchEsc(r[1]) + '</div>').join('');
+  el.style.display = S.open ? '' : 'none';
+}
+function parcelShowAt(lat, lng, atype){
+  const my = ++_parcelSeq;
+  if (atype === 'REGION') { if (_srch) { _srch.wait = false; _srchTagRender(); } return; }
+  if (window.__wsReady && window.__wsReady()) {
+    window.__wsSend({ type: 'parcel_at', reqid: 'p' + my, lat: lat, lng: lng });
+    setTimeout(() => { if (my === _parcelSeq && _srch && !_srch.rings && !_srch._vw) _parcelVworld(lat, lng, my); }, 6000);   // 서버가 늦으면
+  } else _parcelVworld(lat, lng, my);
 }
 // 기다리던 조회 취소 (새로 검색하면 늦게 온 옛 응답은 버린다)
 function parcelClear(){ _parcelSeq++; }
@@ -3343,18 +3402,53 @@ function _parcelFmtArea(m2){
   return (m2 >= 1e6 ? (m2 / 1e6).toFixed(3) + ' ㎢' : Math.round(m2).toLocaleString() + ' ㎡')
     + ' (' + Math.round(m2 / 3.305785).toLocaleString() + '평)';
 }
-// 같은 필지인지 — 첫 링의 점 개수와 첫 점
-function _parcelKey(rings){ const r = rings[0] || []; return r.length + ':' + (r[0] || []).join(','); }
+// 링 [[lat,lng]..] 들의 넓이(㎡) — 첫 링 = 바깥, 나머지 = 구멍. 필지 크기라 평면 근사로 충분
+function _ringsAreaM2(rings){
+  const lat0 = rings[0][0][0] * Math.PI / 180, ky = 110540, kx = 111320 * Math.cos(lat0);
+  return Math.abs(rings.reduce((sum, r, i) => {
+    let a = 0;
+    for (let k = 0; k < r.length; k++) { const p = r[k], q = r[(k + 1) % r.length]; a += (p[1] * kx) * (q[0] * ky) - (q[1] * kx) * (p[0] * ky); }
+    return sum + (i ? -1 : 1) * Math.abs(a) / 2;
+  }, 0));
+}
+function _parcelGot(rings, area, my, extra){
+  if (my !== _parcelSeq || !_srch || _srch.rings) return;
+  _srch.rings = rings; _srch.wait = false;
+  _srch.area = area || _ringsAreaM2(rings);
+  if (extra && extra.addr && !_srch.addr) _srch.addr = sanJoin(extra.addr);
+  try { _srchParcelDraw(rings); } catch (e) { console.warn(e); }
+  _srchTagRender();
+  showSaveStatus('🟥 토지 경계 · ' + _parcelFmtArea(_srch.area) + ' (말풍선 × = 지우기)');
+}
+function _parcelNone(my, why){
+  if (my !== _parcelSeq || !_srch) return;
+  _srch.wait = false; _srchTagRender();
+  if (why) showSaveStatus(why, false);
+}
+// 브이월드 연속지적(점이 든 필지) — 데이터 API 는 github.io 도메인 + Referer 없음(_vwJsonp, 2026-11-23 키 규칙)
+async function _parcelVworld(lat, lng, my){
+  if (_srch) _srch._vw = true;
+  const key = _vwKey();
+  if (!key) { _parcelNone(my, '토지 경계: 브이월드 키가 없고 PC 서버(사진위치표시)도 연결되지 않았습니다'); return; }
+  const url = 'https://api.vworld.kr/req/data?service=data&request=GetFeature&data=LP_PA_CBND_BUBUN&key=' + key
+    + '&domain=' + encodeURIComponent('https://junty75.github.io') + '&geomFilter=POINT(' + (+lng).toFixed(7) + ' ' + (+lat).toFixed(7) + ')'
+    + '&crs=EPSG:4326&format=json&size=5&page=1&geometry=true&attribute=true';
+  const j = await _vwJsonp(url, 10000), r = j && j.response;
+  if (my !== _parcelSeq) return;
+  const f = r && r.status === 'OK' && r.result && r.result.featureCollection && r.result.featureCollection.features[0];
+  if (!f || !f.geometry) { _parcelNone(my, r && r.status === 'NOT_FOUND' ? '토지 경계: 이 위치에 필지가 없습니다' : '토지 경계를 찾지 못했습니다'); return; }
+  const g = f.geometry, polys = g.type === 'MultiPolygon' ? g.coordinates : g.type === 'Polygon' ? [g.coordinates] : [];
+  const rings = [];
+  polys.forEach(poly => poly.forEach(rr => { const pts = rr.map(c => [c[1], c[0]]); if (pts.length > 3) rings.push(pts); }));
+  if (!rings.length) { _parcelNone(my, '토지 경계를 찾지 못했습니다'); return; }
+  const pr = f.properties || {};
+  _parcelGot(rings, 0, my, { addr: pr.addr || '' });
+}
 window.__onParcel = d => {
-  if (d.reqid !== 'p' + _parcelSeq) return;          // 다른 곳을 다시 검색한 뒤 늦게 온 응답
-  if (!d.found) {
-    if (d.reason === 'no_shp') {
-      if (!_parcelNoShpSaid) { _parcelNoShpSaid = true; showSaveStatus('⚠️ 연속지적도 SHP(LSMD_CONT_LDREG_*.shp)가 없어 토지 경계를 표시하지 않습니다', false); }
-    } else if (d.reason === 'outside') showSaveStatus('토지 경계: 연속지적도 범위 밖이거나 필지가 없는 곳입니다', false);
-    return;
-  }
-  const r = _parcelAddTrack(d.rings, _parcelName || '토지 경계', _parcelPt);
-  showSaveStatus((r === 'dup' ? '🟥 이미 목록에 있는 필지 · ' : '🟥 토지 경계 추가 · ') + _parcelFmtArea(d.area || 0));
+  const my = +String(d.reqid || '').slice(1);
+  if (my !== _parcelSeq || !_srch || _srch.rings) return;          // 다른 곳을 다시 검색한 뒤 늦게 온 응답
+  if (d.found && d.rings && d.rings.length) { _parcelGot(d.rings, d.area || 0, my); return; }
+  if (!_srch._vw) _parcelVworld(_srch.lat, _srch.lng, my);         // SHP 가 없거나 범위 밖 → 브이월드로
 };
 
 // ══════════════════════════════════════════════════
