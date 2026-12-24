@@ -1080,9 +1080,9 @@ function _onGpsSaved(d,items,maps){
     items.forEach(it=>{if(it.path===d.path)it.path=d.new_path;});
     maps.forEach(m=>{if(m.has(d.path))m.set(d.new_path,m.get(d.path));});
     t='✅ PNG → JPG 로 저장됨(같은 폴더): '+nm(d.new_path);
-  }
+  }else if(!d.ok&&/\.png$/i.test(d.path))t+=d.msg?' — '+d.msg:' — 사진위치표시가 옛 버전입니다. 완전히 껐다 켜면 JPG 로 저장됩니다';
   try{window.__setBadge(true,t);}catch(e){}
-  setTimeout(()=>{try{window.__setBadge(true,'');}catch(e){}},d.new_path?5000:2500);
+  setTimeout(()=>{try{window.__setBadge(true,'');}catch(e){}},d.new_path||!d.ok?6000:2500);
 }
 // 길게 누르기 단계 시간 — 이만큼 누르고 있으면 그 자리에 겹친 사진을 모두 옮긴다
 const PHOTO_GROUP_HOLD_MS=2000;
@@ -2219,8 +2219,10 @@ function _pcLinkEnabled(){
 // ── PC서버 표시 (2026-12-24) — 도구 모음 ❓ 오른쪽 #explorerBadge ──
 //   초록 = 연동 중, 빈 원 = 연동 꺼 둠(서버는 켜져 있음), 빨강 = 서버 연결 안 됨.
 //   누르면 서버(사진위치표시.py)의 탐색기·엑셀 연동만 멈추고/다시 켠다 — 저장·검색·지적도 등은 그대로.
-//   서버 하나의 상태라 열린 지도창 모두 같이 바뀐다(ws set_link → link_state 방송).
+//   창마다 따로(2026-12-24): 누른 창만 바뀐다(ws set_link → 그 창에만 link_state{on, each:true}). 모든 창이 끄면 서버가 읽기를 쉰다.
+//   서버가 다시 켜져 새로 붙으면 이 창에서 꺼 둔 상태(_pcWantOff)를 다시 알린다. 페이지를 새로 열면 켜짐.
 var _pcLinkOn = null;        // null = 아직 모름(예전 서버는 link_state 를 안 보냄)
+var _pcWantOff = false;
 var _pcMsgTimer = 0;
 function _pcBadge(ok, text){
   _pcChip();
@@ -2245,6 +2247,7 @@ function _pcChip(){
 }
 function _pcLinkState(d){
   var was = _pcLinkOn;
+  if (d.each && was === null && _pcWantOff && d.on) { window.__wsSend({ type: 'set_link', on: false }); return; }
   _pcLinkOn = !!d.on;
   if (was !== null && was !== _pcLinkOn)
     _pcBadge(true, _pcLinkOn ? '🟢 탐색기·엑셀 연동 켬' : '⏸ 탐색기·엑셀 연동 끔');
@@ -2253,6 +2256,7 @@ function _pcLinkState(d){
 function pcLinkToggle(){
   if (!(window.__wsReady && window.__wsReady())) { _pcBadge(false, '⚠️ PC서버(사진위치표시)가 꺼져 있습니다'); return; }
   if (_pcLinkOn === null) { _pcBadge(false, '⚠️ 사진위치표시를 다시 실행하면 켜고 끌 수 있습니다'); return; }
+  _pcWantOff = _pcLinkOn;
   window.__wsSend({ type: 'set_link', on: !_pcLinkOn });
 }
 
