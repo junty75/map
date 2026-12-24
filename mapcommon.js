@@ -673,39 +673,151 @@ function jusoShowPicker(anchorEl, res, onPick) {
   document.body.appendChild(box);
 }
 
-function openRoadview(lat, lng) {
-  // 카카오지도 사이트를 새 창으로 열어 해당 지점을 스카이뷰(+로드뷰)로 표시한다.
-  //  link/roadview API는 스카이뷰 지정이 안 되므로, 실제 map.kakao.com URL을 직접 구성:
-  //   map_type=TYPE_SKYVIEW(스카이뷰) + map_attribute=ROADVIEW(로드뷰) + panoid + 내부좌표(urlX/urlY)
-  // 팝업차단 회피 위해 사용자 클릭 제스처 안에서 창을 먼저 열고, panoid를 받은 뒤 이동.
-  const w = window.open('about:blank', 'kakaoSkyview',
-    'width=1100,height=800,scrollbars=yes,resizable=yes');
-  if (!w) { alert('팝업이 차단되었습니다. 팝업 허용 후 다시 시도하세요.'); return; }
-  try { w.document.write('<title>카카오 스카이뷰</title><body style="font:14px sans-serif;padding:20px;">카카오지도 여는 중…</body>'); } catch(e){}
-
-  // 위경도 → 카카오 내부좌표(WCONGNAMUL)
-  let ux = '', uy = '';
+// ── 로드뷰 창 + 보는 위치·방향 표시 (2026-12-24, 웹캐드 js/map.js RV 와 같은 방식) ──
+//  우리가 연 별도 창에 카카오 로드뷰를 직접 띄워(카카오 JS 키) 위치·방향을 받는다 → 지도에 노란 점 + 부채꼴.
+//  로드뷰에서 옮기거나 돌리면 따라오고, 창을 닫으면 없어진다. 지도 화면은 옮기지 않는다. 같은 창을 다시 쓴다.
+//  로드뷰 도구를 못 받으면 예전처럼 카카오지도 사이트(위치 표시는 안 됨).
+//  페이지 어댑터: _rvMarkPut(el, lat, lng) → {move(lat,lng), remove()}  (el = 크기 0 상자, 지점이 원점)
+const _rvName = 'jtyRoadview' + Date.now().toString(36);   // 새로고침한 지도가 예전 창을 잡지 않게
+let _rvNo = 0;
+let _rv = null;   // { win, at:[lat,lng], pan: 북쪽에서 시계 방향 도, next:[lat,lng], go, site, mark, el }
+function _rvOpen() { try { return !!(_rv && _rv.win && !_rv.win.closed); } catch(e) { return false; } }
+function _rvEnd() {
+  if (!_rv) return;
+  clearInterval(_rv.tm); _rvMarkOff(_rv); _rv = null;
+}
+function _rvMarkOff(me) { if (me.mark) { try { me.mark.remove(); } catch(e){} me.mark = null; me.el = null; } }
+function _rvMarkDraw(me) {
+  if (!me.at) return;
+  if (!me.mark) {
+    const el = document.createElement('div');
+    el.className = 'jtyRvMark';
+    el.style.cssText = 'position:relative;width:0;height:0;pointer-events:none;';
+    // 부채꼴은 위(북)를 보게 그리고 pan 만큼 돌린다 — 반지름 46, 좌우 0.55 라디안(웹캐드와 같음)
+    el.innerHTML = '<svg width="100" height="100" viewBox="-50 -50 100 100" style="position:absolute;left:-50px;top:-50px;max-width:none;pointer-events:none;">'
+      + '<path d="M0 0L-24.04 -39.21A46 46 0 0 1 24.04 -39.21Z" fill="rgba(255,196,0,.45)" stroke="#7a4b00" stroke-width="1.5" stroke-linejoin="round"/>'
+      + '<circle r="9.5" fill="#7a4b00"/><circle r="8.75" fill="#fff"/><circle r="6.5" fill="#ffc400"/></svg>';
+    me.el = el; me.mark = _rvMarkPut(el, me.at[0], me.at[1]);
+  } else me.mark.move(me.at[0], me.at[1]);
+  me.el.querySelector('path').setAttribute('transform', 'rotate(' + me.pan + ')');
+}
+// 카카오지도 사이트 주소(스카이뷰 + 로드뷰) — link/roadview 는 스카이뷰 지정이 안 되어 주소를 직접 만든다
+function _rvSiteUrl(lat, lng, done) {
+  let ux = '', uy = '';   // 카카오 내부좌표(WCONGNAMUL)
   try {
     const co = new kakao.maps.LatLng(lat, lng).toCoords();
     if (co.getX) { ux = Math.round(co.getX()); uy = Math.round(co.getY()); }
     else { const mm = String(co).match(/-?\d+\.?\d*/g); if (mm) { ux = Math.round(+mm[0]); uy = Math.round(+mm[1]); } }
   } catch(e){}
-
+  if (ux === '') { done(`https://map.kakao.com/link/roadview/${lat},${lng}`); return; }   // 카카오 도구가 없을 때
   const base = `map_type=TYPE_SKYVIEW&map_hybrid=true&urlLevel=3&urlX=${ux}&urlY=${uy}`;
-  const skyOnly = `https://map.kakao.com/?${base}`;
   try {
-    new kakao.maps.RoadviewClient().getNearestPanoId(
-      new kakao.maps.LatLng(lat, lng), 50, function(panoId) {
-        w.location.href = (panoId != null)
-          ? `https://map.kakao.com/?${base}&map_attribute=ROADVIEW&panoid=${panoId}&pan=0&tilt=0&zoom=0`
-          : skyOnly;   // 근처 로드뷰 없으면 스카이뷰 지도만
-        if (panoId == null) showSaveStatus('이 지점 부근에 로드뷰가 없어 스카이뷰 지도만 엽니다');
-      });
-  } catch(e) {
-    w.location.href = skyOnly;
-  }
-  w.focus();
+    new kakao.maps.RoadviewClient().getNearestPanoId(new kakao.maps.LatLng(lat, lng), 50, id => done(id != null
+      ? `https://map.kakao.com/?${base}&map_attribute=ROADVIEW&panoid=${id}&pan=0&tilt=0&zoom=0` : `https://map.kakao.com/?${base}`));
+  } catch(e) { done(`https://map.kakao.com/?${base}`); }
 }
+// 로드뷰 모드(웹캐드 ROAD 명령처럼): 버튼이 켜져 있는 동안 파란 선 = 로드뷰가 있는 구간, 지도를 클릭할 때마다 로드뷰가 그리로 옮겨 간다.
+//  끝내기 = 버튼 다시 누르기 · Esc. 끝내도 로드뷰 창이 열려 있으면 노란 점은 남는다. 어댑터: _rvLinesShow(on)
+function startRoadviewPick() {
+  if (!_mapReady()) return;
+  if (roadviewPickMode) { stopRoadviewPick(); return; }   // 다시 누르면 끝
+  if (locPickMode) { stopLocationPick(); clearLocationPick(false); }
+  roadviewPickMode = true;
+  _setMapCursor('crosshair');
+  const b = document.getElementById('roadviewBtn');
+  if (b) { b.style.background = '#2d6cdf'; b.style.color = '#fff'; }
+  try { _rvLinesShow(true); } catch(e) { console.warn('로드뷰 구간 표시 실패', e); }
+  showSaveStatus('📷 파란 선 = 로드뷰가 있는 구간. 볼 곳을 클릭하세요 — 계속 클릭해 옮길 수 있습니다 (끝내기 = Esc 또는 버튼)');
+}
+function stopRoadviewPick() {
+  if (!roadviewPickMode) return;
+  roadviewPickMode = false;
+  _setMapCursor('');
+  const b = document.getElementById('roadviewBtn');
+  if (b) { b.style.background = ''; b.style.color = ''; }
+  try { _rvLinesShow(false); } catch(e){}
+}
+// 지도 클릭을 로드뷰가 가져가는가 — 그사이 다른 도구를 켰으면 로드뷰 모드를 끝내고 그 도구에 넘긴다
+function roadviewPick(lat, lng) {
+  if (!roadviewPickMode) return false;
+  if (_isDrawing() || eraseMode || areaMode || textMode || textMovePending || locPickMode) { stopRoadviewPick(); return false; }
+  openRoadview(lat, lng);
+  return true;
+}
+function openRoadview(lat, lng) {
+  lat = +lat; lng = +lng;
+  if (_rvOpen()) {
+    const me = _rv; me.next = [lat, lng];
+    if (!me.site) {
+      if (me.go) me.go(lat, lng);   // 아직 여는 중이면 열린 뒤 me.next 로 간다
+      try { me.win.focus(); } catch(e){}
+      return;
+    }
+    try { me.win.close(); } catch(e){}   // 지난번에 카카오 사이트로 넘어간 창 → 닫고 직접 띄우기를 다시 해 본다
+  }
+  _rvEnd();
+  const w = Math.min(1200, screen.availWidth - 80), h = Math.min(800, screen.availHeight - 80);
+  const win = window.open('', _rvName + '_' + (++_rvNo), 'popup=yes,width=' + w + ',height=' + h
+    + ',left=' + Math.round((screen.availLeft || 0) + screen.availWidth - w - 20) + ',top=' + Math.round((screen.availTop || 0) + 30));
+  if (!win) { alert('팝업이 차단되었습니다. 팝업 허용 후 다시 시도하세요.'); return; }
+  const me = _rv = { win, at: null, pan: 0, next: [lat, lng] };
+  me.tm = setInterval(() => { if (_rv === me && !_rvOpen()) _rvEnd(); }, 400);
+  try { win.focus(); } catch(e){}
+  _rvStart(me).catch(e => {
+    if (_rv !== me || !_rvOpen()) return;
+    console.warn('로드뷰 직접 띄우기 실패', e);
+    me.go = null; me.site = true; me.at = null; _rvMarkOff(me);
+    showSaveStatus('로드뷰를 직접 띄우지 못해 카카오지도로 엽니다 — 보는 위치는 표시되지 않습니다 (' + (e.message || e) + '). 지도를 다시 클릭하면 한 번 더 해 봅니다', false);
+    _rvSiteUrl(me.next[0], me.next[1], u => { try { win.location.href = u; } catch(x){} });
+  });
+}
+async function _rvStart(me) {
+  const win = me.win, d = win.document;
+  const wait = p => Promise.race([p, new Promise((r, j) => setTimeout(() => j(new Error('시간 초과')), 25000))]);   // 느린 망에서 너무 일찍 포기하지 않게
+  d.open();
+  d.write('<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>로드뷰</title><style>html,body{margin:0;height:100%;background:#222;font:14px "맑은 고딕",sans-serif}#rv{width:100%;height:100%}'
+    + '#msg{position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:9;background:#000c;color:#fff;padding:8px 14px;border-radius:4px;white-space:nowrap}#msg:empty{display:none}'
+    + '#site{position:fixed;left:10px;top:10px;z-index:9;height:30px;padding:0 12px;border:0;border-radius:4px;background:#fffd;cursor:pointer}</style></head><body><div id="rv"></div><div id="msg">로드뷰 여는 중…</div>'
+    + '<button id="site" title="지금 보는 자리를 카카오지도 사이트(스카이뷰+로드뷰)로 엽니다 — 예전 촬영 사진 등">카카오맵에서 보기</button></body></html>');
+  d.close();
+  const msg = t => { const m = d.getElementById('msg'); if (m) m.textContent = t || ''; };
+  await wait(new Promise((r, j) => {
+    const s = d.createElement('script');
+    s.onload = r; s.onerror = () => j(new Error('카카오 도구를 받지 못함'));
+    s.src = 'https://dapi.kakao.com/v2/maps/sdk.js?autoload=false&appkey=' + encodeURIComponent(_htmKakaoKey());
+    d.head.appendChild(s);
+  }));
+  await wait(new Promise(r => win.kakao.maps.load(r)));
+  if (_rv !== me) return;
+  const k = win.kakao.maps, rv = new k.Roadview(d.getElementById('rv')), cl = new k.RoadviewClient();
+  const upd = () => {
+    if (_rv !== me) return;
+    const p = rv.getPosition(), v = rv.getViewpoint();
+    if (p) me.at = [p.getLat(), p.getLng()];
+    if (v && isFinite(v.pan)) me.pan = +v.pan;
+    _rvMarkDraw(me);
+  };
+  ['init', 'position_changed', 'viewpoint_changed'].forEach(n => k.event.addListener(rv, n, upd));
+  win.addEventListener('resize', () => rv.relayout());
+  d.getElementById('site').onclick = () => {
+    const a = me.at || me.next, w2 = win.open('about:blank', '_blank');   // 창은 누른 순간 열어야 안 막힌다
+    if (w2) _rvSiteUrl(a[0], a[1], u => { w2.location.href = u; });
+  };
+  let n = 0;
+  me.go = (lat, lng) => {
+    const q = ++n, p = new k.LatLng(lat, lng);
+    const find = R => cl.getNearestPanoId(p, R, id => {
+      if (q !== n || _rv !== me) return;
+      if (id) { msg(''); rv.setPanoId(id, p); return; }
+      if (R < 200) { find(200); return; }
+      msg('이 자리 둘레 200m 안에 로드뷰가 없습니다');
+      showSaveStatus('이 자리 둘레 200m 안에 로드뷰가 없습니다', false);
+    });
+    find(50);
+  };
+  me.go(me.next[0], me.next[1]);
+}
+window.addEventListener('pagehide', () => { try { if (_rvOpen()) _rv.win.close(); } catch(e){} });
 
 function startLocationPick() {
   if (!(window.__wsReady && window.__wsReady())) {

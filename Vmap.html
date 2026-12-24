@@ -1048,10 +1048,12 @@ const NGII_AIR_YEARS_FALLBACK = [2024,2023,2022,2021,2020,2019,2018,2017,2016,20
 let airYearLayer = null;
 
 // EPSG:5179 등록 (proj4 없이 — TM 정/역투영 급수식 직접 구현)
-(function registerEPSG5179() {
+//  5179 = 국토정보플랫폼 항공사진, 5181 = 카카오 타일(로드뷰 구간)
+[['EPSG:5179', 0.9996, 127.5, 1000000, 2000000, [-200000, 1000000, 2000000, 4000000]],
+ ['EPSG:5181', 1,      127,   200000,  500000,  [-30000, -60000, 1200000, 1200000]]
+].forEach(function registerTM([CODE, K0, LON0D, X0, Y0, EXT]) {
   const A = 6378137, F = 1 / 298.257222101, E2 = F * (2 - F), EP2 = E2 / (1 - E2),
-        K0 = 0.9996, LAT0 = 38 * Math.PI / 180, LON0 = 127.5 * Math.PI / 180,
-        X0 = 1000000, Y0 = 2000000, D2R = Math.PI / 180, R2D = 180 / Math.PI;
+        LAT0 = 38 * Math.PI / 180, LON0 = LON0D * Math.PI / 180, D2R = Math.PI / 180, R2D = 180 / Math.PI;
   const M = p => A * ((1 - E2/4 - 3*E2*E2/64 - 5*E2*E2*E2/256) * p
                     - (3*E2/8 + 3*E2*E2/32 + 45*E2*E2*E2/1024) * Math.sin(2*p)
                     + (15*E2*E2/256 + 45*E2*E2*E2/1024) * Math.sin(4*p)
@@ -1092,11 +1094,10 @@ let airYearLayer = null;
           + (5 - 2*C1 + 28*T1 - 3*C1*C1 + 8*EP2 + 24*T1*T1) * D5 / 120) / co;
     return [lam * R2D, phi * R2D];
   }
-  let has5179 = false;
-  try { has5179 = !!ol.proj.get('EPSG:5179'); } catch (e) {}
-  if (!has5179) ol.proj.addProjection(new ol.proj.Projection({
-    code: 'EPSG:5179', units: 'm', axisOrientation: 'enu',
-    extent: [-200000, 1000000, 2000000, 4000000]
+  let has = false;
+  try { has = !!ol.proj.get(CODE); } catch (e) {}
+  if (!has) ol.proj.addProjection(new ol.proj.Projection({
+    code: CODE, units: 'm', axisOrientation: 'enu', extent: EXT
   }));
   // OL3 은 변환을 자동으로 이어붙이지 않고, 코드쌍이 정확히 맞을 때만 찾는다.
   // 브이월드 지도의 뷰 좌표계는 'EPSG:3857' 이 아니라 'EPSG:900913' 이라
@@ -1107,17 +1108,17 @@ let airYearLayer = null;
   const MERC = ['EPSG:3857', 'EPSG:900913', 'EPSG:102100', 'EPSG:102113', 'EPSG:3785',
                 'urn:ogc:def:crs:EPSG::3857', 'http://www.opengis.net/gml/srs/epsg.xml#3857'];
   GEO.forEach(code => {
-    try { if (ol.proj.get(code)) ol.proj.addCoordinateTransforms(code, 'EPSG:5179', fwd, inv); } catch (e) {}
+    try { if (ol.proj.get(code)) ol.proj.addCoordinateTransforms(code, CODE, fwd, inv); } catch (e) {}
   });
   MERC.forEach(code => {
     try {
       if (!ol.proj.get(code)) return;
-      ol.proj.addCoordinateTransforms(code, 'EPSG:5179',
+      ol.proj.addCoordinateTransforms(code, CODE,
         c => fwd(ol.proj.transform(c, code, 'EPSG:4326')),
         c => ol.proj.transform(inv(c), 'EPSG:4326', code));
     } catch (e) {}
   });
-})();
+});
 
 /* 연도별로 제공되는 최대 타일 레벨(2026-08-03 전국 실측):
      2011~2019 -> 17 (0.51 m/px) / 2020~2024 -> 18 (0.255 m/px)
@@ -1458,19 +1459,23 @@ let locCenter = null;     // EPSG:3857 좌표
 let locCircleLyr = null;  // 원 + 중심점 레이어
 let locLineLyr   = null;  // 반경 선 레이어
 let locRadiusOv  = null;  // 반경 레이블 오버레이
-function stopRoadviewPick() {
-  roadviewPickMode = false;
-  try { vmap.getViewport().style.cursor = ''; } catch(e){}
-  const b = document.getElementById('roadviewBtn');
-  if (b) { b.style.background = ''; b.style.color = ''; }
-}
-function startRoadviewPick() {
-  if (roadviewPickMode) { stopRoadviewPick(); return; }   // 다시 누르면 취소
-  roadviewPickMode = true;
-  try { vmap.getViewport().style.cursor = 'crosshair'; } catch(e){}
-  const b = document.getElementById('roadviewBtn');
-  if (b) { b.style.background = '#2d6cdf'; b.style.color = '#fff'; }
-  showSaveStatus('🧭 로드뷰로 볼 지점을 지도에서 클릭하세요 (Esc=취소)');
+//  켜기·끄기·클릭은 mapcommon startRoadviewPick / stopRoadviewPick / roadviewPick
+// 로드뷰가 있는 구간(파란 선) — 카카오 타일(투명 PNG)을 재투영해 얹는다. 웹캐드 map.js RVPATH 와 같은 주소·격자:
+//  EPSG:5181, 왼쪽 아래 원점 -30000,-60000, L1 = 0.25m/px … L14, /L{레벨}/{행(아래부터)}/{열}.png
+let _rvLineLyr = null;
+function _rvLinesShow(on) {
+  if (_rvLineLyr) { vmap.removeLayer(_rvLineLyr); _rvLineLyr = null; }
+  if (!on) return;
+  const res = []; for (let L = 14; L >= 1; L--) res.push(0.25 * Math.pow(2, L - 1));
+  _rvLineLyr = new ol.layer.Tile({ zIndex: 60, source: new ol.source.TileImage({   // 배경·연도 영상(53) 위, 도형(94+) 아래
+    projection: 'EPSG:5181', wrapX: false,
+    tileGrid: new ol.tilegrid.TileGrid({ origin: [-30000, -60000], resolutions: res, tileSize: 256 }),
+    tileUrlFunction: tc => (!tc || tc[1] < 0 || tc[2] < 0) ? undefined
+      : 'https://map.daumcdn.net/map_roadviewline/7.00/L' + (14 - tc[0]) + '/' + tc[2] + '/' + tc[1] + '.png'
+  }) });
+  _rvLineLyr._ngiiAir = true;   // 배경 층을 다루는 코드(_airLabelSync 등)가 건드리지 않게
+  _rvLineLyr._rvLine = true;
+  vmap.addLayer(_rvLineLyr);
 }
 
 function mapClick(evt) {
@@ -1478,7 +1483,8 @@ function mapClick(evt) {
   // CSS scale 확대 중엔 OL이 주는 픽셀/좌표가 어긋나므로 직접 보정
   let pixel = evt.pixel, coord = evt.coordinate;
   if (cssScale > 1 && evt.originalEvent) { pixel = evtScaledPixel(evt.originalEvent); coord = vmap.getCoordinateFromPixel(pixel); }
-  { const ll = fromMerc(coord); if (routeCutPick(ll[1], ll[0])) return; }   // ✂ 경로 자르기 중 (mapcommon)
+  { const ll = fromMerc(coord); if (routeCutPick(ll[1], ll[0])) return;
+    if (roadviewPick(ll[1], ll[0])) return; }   // ✂ 경로 자르기 중 (mapcommon)
   // 위치로 검색 — ①중심점 클릭 ②반경 정하고 다시 클릭
   if (locPickMode === 'center') {
     locCenter = coord.slice();
@@ -1505,13 +1511,6 @@ function mapClick(evt) {
     return;
   }
 
-  // 로드뷰 지점 선택 모드 — 클릭 지점을 카카오지도(스카이뷰+로드뷰) 새 창으로
-  if (roadviewPickMode) {
-    stopRoadviewPick();
-    const rll = fromMerc(coord);
-    openRoadview(rll[1], rll[0]);   // lat, lng
-    return;
-  }
   if (textMovePending) { const f=textMovePending; cancelTextMove(); f(coord); return; }   // 문자 이동 — 클릭한 자리로
   if (eraseMode) { if(!_eraseJustDragged) eraseAt(coord); return; }   // 지우개 — 누른 자리 근처 삭제
   if (textMode) { openTextEditor(coord,null); return; }   // 문자 — 누른 자리에 입력창
@@ -1825,7 +1824,7 @@ function _vwHookBase(){
   _vwOsmSync();
   _airLabelSync();
   vmap.getLayers().getArray().forEach(l=>{
-    if(l===_offTileLyr||!(l instanceof ol.layer.Tile))return;
+    if(l===_offTileLyr||l._rvLine||!(l instanceof ol.layer.Tile))return;
     const s=l.getSource(); if(!s||_vwHooked.has(s))return;
     if(_vwIsOsm(s))return;
     _vwHooked.add(s);
@@ -1973,6 +1972,12 @@ function _ctxObjAt(x,y){   // 그 자리에 사진·마커·문자가 있는지
   let hit=false;
   vmap.forEachFeatureAtPixel(px,f=>{ if(!hit&&markers.some(m=>m.feat===f)) hit=true; });
   return hit;
+}
+function _rvMarkPut(el,lat,lng){   // 로드뷰 보는 위치·방향 (mapcommon openRoadview) — el 은 크기 0 상자
+  const ov=new ol.Overlay({element:el,positioning:'top-left',stopEvent:false});
+  vmap.addOverlay(ov); ov.setPosition(toMerc(lng,lat));
+  if(el.parentElement){ el.parentElement.style.pointerEvents='none'; el.parentElement.style.zIndex='10002'; }
+  return { move(a,b){ ov.setPosition(toMerc(b,a)); }, remove(){ vmap.removeOverlay(ov); } };
 }
 function _ctxDot(lat,lng){
   const el=document.createElement('div');
@@ -2959,7 +2964,7 @@ document.addEventListener('keydown', e => {
     // 검색(위치로/메타) 진행 중 — Esc로 중단. 다른 Esc 동작보다 먼저 본다.
     if(isSearchRunning()){cancelRunningSearch();e.preventDefault();return;}
     if(locPickMode){stopLocationPick();clearLocationPick(false);showSaveStatus('위치 검색 선택 취소됨');e.preventDefault();return;}
-    if(roadviewPickMode){stopRoadviewPick();showSaveStatus('로드뷰 선택 취소됨');e.preventDefault();return;}
+    if(roadviewPickMode){stopRoadviewPick();showSaveStatus('로드뷰 모드 끝');e.preventDefault();return;}
     if(movingMk){
       // 이동 취소: ghost 제거, 실제 마커를 원래 위치로 복원
       if(movingGhost){vmap.removeOverlay(movingGhost);movingGhost=null;}

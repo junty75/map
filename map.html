@@ -2139,17 +2139,12 @@ function initializeMap(center, level) {
   kakao.maps.event.addListener(map, 'click', e => {
     if (routeCutPick(e.latLng.getLat(), e.latLng.getLng())) return;   // ✂ 경로 자르기 중 (mapcommon)
     if (_blockMapClick) return;
+    if (roadviewPick(e.latLng.getLat(), e.latLng.getLng())) return;   // 로드뷰 모드 — 클릭한 곳으로 (mapcommon)
     if (textMovePending) { const f = textMovePending; cancelTextMove(); f(e.latLng); return; }   // 문자 이동 — 클릭한 자리로
     if (eraseMode) { eraseAt(e.latLng); return; }       // 지우개 — 누른 자리 근처 삭제
     if (textMode) { openTextEditor(e.latLng, null); return; }   // 문자 — 누른 자리에 입력창
     if (textEditOverlay) { closeTextEditor(); return; }         // 열려 있던 입력창은 지도 클릭으로 닫기
     if (areaMode) { areaAddPoint(e.latLng); return; }   // 면적재기 꼭짓점 추가
-    // 로드뷰 지점 선택 모드 — 클릭한 지점의 카카오 로드뷰를 새 창으로 연다
-    if (roadviewPickMode) {
-      stopRoadviewPick();
-      openRoadview(e.latLng.getLat(), e.latLng.getLng());
-      return;
-    }
     // 위치로 검색 — ①중심점 클릭 ②반경 정하고 다시 클릭
     if (locPickMode === 'center') {
       locCenter = e.latLng;
@@ -2300,20 +2295,13 @@ function initializeMap(center, level) {
 // ══════════════════════════════════════════════════
 //  로드뷰 — 지점 선택 후 카카오 로드뷰를 새 창으로
 // ══════════════════════════════════════════════════
-function startRoadviewPick() {
-  if (!map) return;
-  if (roadviewPickMode) { stopRoadviewPick(); return; }   // 다시 누르면 취소
-  roadviewPickMode = true;
-  try { map.setCursor('crosshair'); } catch(e){}
-  const btn = document.getElementById('roadviewBtn');
-  if (btn) { btn.style.background = '#2d6cdf'; btn.style.color = '#fff'; }
-  showSaveStatus('📷 로드뷰로 볼 지점을 지도에서 클릭하세요 (Esc=취소)');
-}
-function stopRoadviewPick() {
-  roadviewPickMode = false;
-  try { map.setCursor(''); } catch(e){}
-  const btn = document.getElementById('roadviewBtn');
-  if (btn) { btn.style.background = ''; btn.style.color = ''; }
+//  켜기·끄기·클릭은 mapcommon startRoadviewPick / stopRoadviewPick / roadviewPick
+let _rvLinesOn = false;
+function _rvLinesShow(on) {   // 로드뷰가 있는 구간(파란 선) — 카카오 덧층
+  if (on === _rvLinesOn) return;
+  const T = kakao.maps.MapTypeId.ROADVIEW;
+  if (on) map.addOverlayMapTypeId(T); else map.removeOverlayMapTypeId(T);
+  _rvLinesOn = on;
 }
 
 // ══════════════════════════════════════════════════
@@ -3459,7 +3447,8 @@ function _mbFastApply(on) {
   }
   _kkFastAdded = hyb ? ['JTYMBSKY', 'JTYMBHYB'] : ['JTYMBSKY'];
   _kkFastAdded.forEach(n => map.addOverlayMapTypeId(T[n]));
-  // 지형·지적 덧층은 저장 영상 위로 다시 올림
+  // 지형·지적·로드뷰 구간 덧층은 저장 영상 위로 다시 올림
+  try { if (_rvLinesOn) { _rvLinesShow(false); _rvLinesShow(true); } } catch (e) {}
   try { if (typeof _terrainOn !== 'undefined' && _terrainOn) { map.removeOverlayMapTypeId(T.TERRAIN); map.addOverlayMapTypeId(T.TERRAIN); } } catch (e) {}
   try { if (typeof _cadastralOn !== 'undefined' && _cadastralOn) { map.removeOverlayMapTypeId(T.USE_DISTRICT); map.addOverlayMapTypeId(T.USE_DISTRICT); } } catch (e) {}
 }
@@ -3535,6 +3524,11 @@ function _ctxObjAt(x, y) {   // 그 자리에 사진·마커·문자가 있는�
     const mk = it.markerObj && it.markerObj.marker; if (!mk || !mk.getMap()) return false;
     const p = mk.getPosition(), q = _llClient(p.getLat(), p.getLng()); return Math.hypot(q[0] - x, q[1] - y) <= 14;
   });
+}
+function _rvMarkPut(el, lat, lng) {   // 로드뷰 보는 위치·방향 (mapcommon openRoadview) — el 은 크기 0 상자
+  const ov = new kakao.maps.CustomOverlay({ map, position: new kakao.maps.LatLng(lat, lng), xAnchor: 0, yAnchor: 0, zIndex: 10002, content: el });
+  if (el.parentElement) el.parentElement.style.pointerEvents = 'none';
+  return { move(a, b) { ov.setPosition(new kakao.maps.LatLng(a, b)); }, remove() { ov.setMap(null); } };
 }
 function _ctxDot(lat, lng) {
   const ov = new kakao.maps.CustomOverlay({ map, position: new kakao.maps.LatLng(lat, lng), xAnchor: 0.5, yAnchor: 0.5, zIndex: 30,
@@ -3975,6 +3969,7 @@ const resetPolylines=()=>{
 };
 
 const resetAll=()=>{
+  stopRoadviewPick();
   routeReset();   // 🧭 경로찾기·자르기·다시 찾기 중이던 것 정리 (mapcommon)
   searchClear();   // 🔎 검색 핀·토지 경계·말풍선 (기다리던 조회도 취소)
   const hadKmz = allItems.some(i => i._srcKmz || i._live);
@@ -4012,7 +4007,7 @@ document.addEventListener('keydown', e => {
 
   // 로드뷰 지점 선택 모드 — Esc로 취소
   if (roadviewPickMode && e.key==='Escape') {
-    e.preventDefault(); stopRoadviewPick(); showSaveStatus('로드뷰 선택 취소됨'); return;
+    e.preventDefault(); stopRoadviewPick(); showSaveStatus('로드뷰 모드 끝'); return;
   }
   // 위치로 검색 지점 선택 모드 — Esc로 취소
   if (locPickMode && e.key==='Escape') {
