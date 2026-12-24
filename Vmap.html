@@ -1134,8 +1134,8 @@ function mkAirYearLayer(year) {
         ? [new ol.Attribution({ html: '항공사진 © 국토지리정보원' })]
         : ['항공사진 © 국토지리정보원']; } catch (e) { attr = undefined; }
   const lyr = new ol.layer.Tile({
-    // 브이월드 배경지도가 zIndex 0·1·2 를 쓰므로 그 위, 도형(100+)·지적도(9999) 아래
-    zIndex: 50,
+    // 브이월드 배경지도(0·1·2)·저장 영상 층(50) 위, 도형(94+)·지적도(9999) 아래. 지명 층은 이 위로 올림(_airLabelSync)
+    zIndex: 52,
     source: new ol.source.WMTS({
       url: NGII_AIR_URL, layer: 'mapprime:air_' + year, matrixSet: 'NGIS_AIR',
       format: 'image/jpeg', style: '', projection: 'EPSG:5179',
@@ -1161,7 +1161,7 @@ function mkAirCoverLayer() {
     [ext[0], ext[1]], [ext[2], ext[1]], [ext[2], ext[3]], [ext[0], ext[3]], [ext[0], ext[1]]
   ]]));
   f.setStyle(new ol.style.Style({ fill: new ol.style.Fill({ color: '#20242b' }) }));
-  const lyr = new ol.layer.Vector({ source: new ol.source.Vector({ features: [f] }), zIndex: 49 });
+  const lyr = new ol.layer.Vector({ source: new ol.source.Vector({ features: [f] }), zIndex: 51 });
   lyr._ngiiAirCover = true;
   return lyr;
 }
@@ -1204,17 +1204,33 @@ function _airCheck(delay) {
   }, delay == null ? 250 : delay);
 }
 
+/* 하이브리드의 지명·도로 층(zIndex 2)은 연도별 영상 밑에 깔려 안 보였다(2026-12-24).
+   → 연도를 고른 동안만 영상 위(53)로 올리고, '현재'로 돌아오면 제자리로. SDK·저장 영상 우선 모드가
+     지명 층을 새로 만들 수 있어 지도 종류를 바꿀 때와 1초마다(_vwHookBase) 다시 맞춘다. */
+const AIR_LABEL_Z = 53;
+function _airLabelSync() {
+  if (!vmap) return;
+  vmap.getLayers().getArray().forEach(l => {
+    if (!(l instanceof ol.layer.Tile) || l._ngiiAir) return;
+    if (!(l._jtyLay === 'vw_hybrid' || (!l._jtyFast && l !== _offTileLyr && _vwSdkKind(l) === 'Hybrid'))) return;
+    if (airYearLayer) {
+      if (l.getZIndex() !== AIR_LABEL_Z) { l._jtyZ0 = l.getZIndex(); l.setZIndex(AIR_LABEL_Z); }
+    } else if (l._jtyZ0 !== undefined) { l.setZIndex(l._jtyZ0); delete l._jtyZ0; }
+  });
+}
+
 let airCoverLayer = null;
 function chgAirYear(v) {
   if (airYearLayer)  { removeLyr(airYearLayer);  airYearLayer = null; }
   if (airCoverLayer) { removeLyr(airCoverLayer); airCoverLayer = null; }
   const el = document.getElementById('airYearMsg');
   if (el) el.style.display = 'none';
-  if (!v || !vmap) return;
+  if (!v || !vmap) { _airLabelSync(); return; }
   airCoverLayer = mkAirCoverLayer();
-  addLyr(airCoverLayer);  // zIndex 49 — 배경지도를 덮음
+  addLyr(airCoverLayer);  // zIndex 51 — 배경지도를 덮음
   airYearLayer = mkAirYearLayer(v);
-  addLyr(airYearLayer);   // zIndex 50 — 그 위에 해당 연도 영상
+  addLyr(airYearLayer);   // zIndex 52 — 그 위에 해당 연도 영상
+  _airLabelSync();        // 하이브리드면 지명·도로를 영상 위로
   const s = airYearLayer.getSource();
   s.on('tileloadend',   () => _airCheck());
   s.on('tileloaderror', () => _airCheck());
@@ -1807,6 +1823,7 @@ function _vwOsmSync(){
 }
 function _vwHookBase(){
   _vwOsmSync();
+  _airLabelSync();
   vmap.getLayers().getArray().forEach(l=>{
     if(l===_offTileLyr||!(l instanceof ol.layer.Tile))return;
     const s=l.getSource(); if(!s||_vwHooked.has(s))return;
@@ -1864,7 +1881,7 @@ function _vwMbLayer(lay,zi){
       const img=tile.getImage(), m=/(\d+)\/(\d+)\/(\d+)/.exec(u); if(!m){ img.src=TILE_EMPTY; return; }
       _tileFetch(+m[1],+m[2],+m[3],d=>{ img.src=d||TILE_EMPTY; },{lays:[lay],dl:lay});
     }});
-  const l=new ol.layer.Tile({source:src,zIndex:zi}); l._jtyFast=true; return l;
+  const l=new ol.layer.Tile({source:src,zIndex:zi}); l._jtyFast=true; l._jtyLay=lay; return l;
 }
 function _mbFastApply(on){
   if(typeof vmap==='undefined'||!vmap||!vmap.getLayers) return;
@@ -1886,6 +1903,7 @@ function _mbFastApply(on){
     _vwFastLyrs.push(_vwMbLayer('vw_sat',1));
     if(hyb) _vwFastLyrs.push(_vwMbLayer('vw_hybrid',2));
     _vwFastLyrs.forEach(l=>vmap.addLayer(l));
+    _airLabelSync();
   }
   if(typeof _offlineTileLayer==='function') _offlineTileLayer(TILE_PORT,!!(_tileInfo&&_tileInfo.count),true);   // 대기 층(zIndex 50) 정리·되살림
 }
