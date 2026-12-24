@@ -6045,9 +6045,7 @@ window.onload=()=>{
             }
           }
         } else if (d.type === 'gps_saved') {
-          const name = d.path.split('\\').pop();
-          setBadge(true, d.ok ? `✅ 저장됨: ${name}` : `❌ 저장실패: ${name}`);
-          setTimeout(() => setBadge(true, ''), 2500);
+          _onGpsSaved(d, allItems, [pathToMarker]);   // PNG 면 새 JPG 경로로 (mapcommon)
         } else if (d.type === 'name_saved') {
           const fn = d.path.split(/[\\/]/).pop();
           if (typeof showSaveStatus === 'function')

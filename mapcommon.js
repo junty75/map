@@ -1071,6 +1071,19 @@ function _photoMoveWriteGpsMany(moves){
   badge('💾 사진 '+disk.length+'장 저장 중...');
   return 'saved';
 }
+// gps_saved 처리 (두 지도 공통, 2026-12-24) — PNG 는 위치를 못 담아 서버가 같은 폴더에 JPG 를 만들고 new_path 로 알려 준다.
+//   목록 항목의 경로를 새 JPG 로 바꾸고, 표시를 찾는 표(maps)에는 새 경로를 '덧붙인다'(되돌리기는 예전 경로로 찾으므로 지우지 않음).
+function _onGpsSaved(d,items,maps){
+  const nm=p=>String(p).split(/[\\/]/).pop();
+  let t=(d.ok?'✅ 저장됨: ':'❌ 저장실패: ')+nm(d.path);
+  if(d.ok&&d.new_path){
+    items.forEach(it=>{if(it.path===d.path)it.path=d.new_path;});
+    maps.forEach(m=>{if(m.has(d.path))m.set(d.new_path,m.get(d.path));});
+    t='✅ PNG → JPG 로 저장됨(같은 폴더): '+nm(d.new_path);
+  }
+  try{window.__setBadge(true,t);}catch(e){}
+  setTimeout(()=>{try{window.__setBadge(true,'');}catch(e){}},d.new_path?5000:2500);
+}
 // 길게 누르기 단계 시간 — 이만큼 누르고 있으면 그 자리에 겹친 사진을 모두 옮긴다
 const PHOTO_GROUP_HOLD_MS=2000;
 // 되돌리기/다시하기 때 파일도 같이 (서버가 없으면 지도만)
