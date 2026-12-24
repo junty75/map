@@ -2203,6 +2203,46 @@ function _pcLinkEnabled(){
   }catch(e){return /(^|[?&])pc(=1)?(&|$)/.test(q);}
 }
 
+// ── PC서버 표시 (2026-12-24) — 도구 모음 ❓ 오른쪽 #explorerBadge ──
+//   초록 = 연동 중, 빈 원 = 연동 꺼 둠(서버는 켜져 있음), 빨강 = 서버 연결 안 됨.
+//   누르면 서버(사진위치표시.py)의 탐색기·엑셀 연동만 멈추고/다시 켠다 — 저장·검색·지적도 등은 그대로.
+//   서버 하나의 상태라 열린 지도창 모두 같이 바뀐다(ws set_link → link_state 방송).
+var _pcLinkOn = null;        // null = 아직 모름(예전 서버는 link_state 를 안 보냄)
+var _pcMsgTimer = 0;
+function _pcBadge(ok, text){
+  _pcChip();
+  var m = document.getElementById('pcMsg');
+  if (!m) return;
+  clearTimeout(_pcMsgTimer);
+  m.textContent = text || '';
+  m.classList.toggle('ok', !!ok);
+  m.style.display = text ? 'block' : 'none';
+  if (text) _pcMsgTimer = setTimeout(function(){ m.style.display = 'none'; }, 8000);
+}
+function _pcChip(){
+  var b = document.getElementById('explorerBadge');
+  if (!b) return;
+  var con = !!(window.__wsReady && window.__wsReady());
+  if (!con) _pcLinkOn = null;
+  b.classList.toggle('connected', con);
+  b.classList.toggle('paused', con && _pcLinkOn === false);
+  b.title = !con ? 'PC서버(사진위치표시) 연결 안 됨'
+    : _pcLinkOn === false ? 'PC서버 — 탐색기·엑셀 연동 꺼짐 (누르면 켜기)'
+    : 'PC서버 — 탐색기·엑셀 연동 중 (누르면 끄기, 서버는 종료되지 않음)';
+}
+function _pcLinkState(d){
+  var was = _pcLinkOn;
+  _pcLinkOn = !!d.on;
+  if (was !== null && was !== _pcLinkOn)
+    _pcBadge(true, _pcLinkOn ? '🟢 탐색기·엑셀 연동 켬' : '⏸ 탐색기·엑셀 연동 끔');
+  else _pcChip();
+}
+function pcLinkToggle(){
+  if (!(window.__wsReady && window.__wsReady())) { _pcBadge(false, '⚠️ PC서버(사진위치표시)가 꺼져 있습니다'); return; }
+  if (_pcLinkOn === null) { _pcBadge(false, '⚠️ 사진위치표시를 다시 실행하면 켜고 끌 수 있습니다'); return; }
+  window.__wsSend({ type: 'set_link', on: !_pcLinkOn });
+}
+
 // ── 링크로 열기 (2026-11-01) — 엑셀 '사진 링크 엑셀'(vba/엑셀/PhotoLink.py) 링크를 PC 에서 누르면
 //   휴대폰 뷰어(/img/·/Vmap/)가 여기(/map/map?pc·/map/Vmap?pc)로 넘긴다. 값: pt=위도,경도 · n=이름 · lp=PC 사진 경로 (gd=드라이브ID 는 휴대폰용)
 //   · pt 자리에 노란 점(live, 엑셀 좌표 셀과 같음)을 먼저 찍고, 사진위치표시가 켜져 있으면 lp 를 엑셀 사진 셀과 같은 미리보기(ws preview_file)로 바꾼다.

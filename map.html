@@ -254,15 +254,15 @@ _apiKeyError = function(storeKey, name){
     #polyMenu button:hover { background:#f1f3f4; }
     #polyMenu button.danger { color:#e53935; }
 
-    /* ── 탐색기 연동 배지 ── */
-    #explorerBadge {
-      position:absolute; bottom:42px; left:10px; z-index:1001;
-      background:rgba(0,0,0,0.62); color:#fff;
-      font-size:11px; padding:4px 9px; border-radius:5px;
-      white-space:nowrap; user-select:none; pointer-events:none;
-      max-width:260px; overflow:hidden; text-overflow:ellipsis;
-    }
-    #explorerBadge.connected { background:rgba(18,110,50,0.88); }
+/* ── PC서버 표시 (도구 모음 윗줄 오른쪽 끝, 2026-12-24) — 누르면 탐색기·엑셀 연동 켜기/끄기 (mapcommon pcLinkToggle) ── */
+#explorerBadge{display:inline-flex;align-items:center;gap:5px;margin-left:auto;white-space:nowrap;}
+#explorerBadge i{width:11px;height:11px;border-radius:50%;background:#e53935;box-shadow:0 0 0 1px rgba(0,0,0,.18);flex:none;}
+#explorerBadge.connected i{background:#22b14c;}
+#explorerBadge.connected.paused i{background:#fff;box-shadow:0 0 0 2px #9e9e9e inset;}
+#explorerBadge.paused,#explorerBadge:not(.connected){color:#888;}
+/* 진행·결과 알림 (저장됨·삽입됨 …) — 알릴 때만 왼쪽 아래에 떴다 사라짐 */
+#pcMsg{display:none;position:absolute;bottom:42px;left:10px;z-index:1001;background:rgba(0,0,0,0.62);color:#fff;font-size:11px;padding:4px 9px;border-radius:5px;white-space:nowrap;user-select:none;pointer-events:none;max-width:260px;overflow:hidden;text-overflow:ellipsis;}
+#pcMsg.ok{background:rgba(18,110,50,0.88);}
 
     /* ── 실시간 위치 마커 ── */
     @keyframes liveRing {
@@ -438,7 +438,7 @@ _apiKeyError = function(storeKey, name){
   <!-- 지도 -->
   <div id="mapContainer">
     <button id="sidebarOpenBtn" title="목록 열기/닫기">▶</button>
-    <div id="explorerBadge">🔴 탐색기 연동 대기중</div>
+    <div id="pcMsg"></div>
     <div id="searchRunning">
       <span class="spin"></span>
       <span id="searchRunningMsg">🧭 검색 중…</span>
@@ -490,6 +490,7 @@ _apiKeyError = function(storeKey, name){
         <button type="button" title="화면 초기화 (Ctrl+Delete)" onclick="resetAll()">화면 초기화</button>
         <button type="button" onclick="folderMenu(this)" title="폴더 지정 — 임시트랙 저장폴더(그린 선 자동저장) / 지적도 경로(지적도 버튼이 불러올 폴더) / 위치로 검색 폴더 / 항공영상 저장폴더">📁</button>
         <button type="button" onclick="window.open('https://junty75.github.io/map/help','_blank','width=900,height=700,scrollbars=yes')" title="도움말 (F1)">❓</button>
+        <button type="button" id="explorerBadge" onclick="pcLinkToggle()" title="PC서버(사진위치표시) 연결 안 됨"><i></i>PC서버</button>
       </div>
       <div style="display:flex;gap:6px;align-items:center;">
         <button type="button" onclick="exportByFormat()">💾 저장</button>
@@ -5686,10 +5687,7 @@ window.onload=()=>{
   // 마커 path → { marker, ringOv } 매핑 (드래그 후 위치 복원/재적용에 사용)
   const pathToMarker = new Map();
 
-  function setBadge(ok, text) {
-    badge.textContent = text;
-    badge.classList.toggle('connected', ok);
-  }
+  function setBadge(ok, text) { _pcBadge(ok, text); }   // 표시·알림은 mapcommon
 
   // ── 저장(saveBlob)에서 사용하는 Python 연동 공개 함수 ──
   let pendingSave = null;   // 덮어쓰기 확인용 보관 {folder, filename, b64}
@@ -6019,7 +6017,7 @@ window.onload=()=>{
     try { ws = new WebSocket(WS_URL); } catch(e) { scheduleRetry(); return; }
 
     ws.onopen = () => {
-      setBadge(true, '🟢 탐색기 연동 중');
+      setBadge(true, '');
       clearTimeout(retryTimer);
       // 재접속 — 끊기기 전 검색의 진행/중단 표시는 이미 의미가 없으니 내린다
       try { setSearchRunning(false); setReindexRunning(false); } catch(e) {}
@@ -6033,7 +6031,7 @@ window.onload=()=>{
           if (d.items.length === 0) {
             // 활성 창에서 선택 해제 — 마커 모두 클리어
             removeLive();
-            setBadge(true, '🟢 탐색기 연동 중');
+            setBadge(true, '');
           } else {
             const gpsItems = d.items.filter(i => i.has_gps);
             const noGps    = d.items.length - gpsItems.length;
@@ -6049,13 +6047,13 @@ window.onload=()=>{
         } else if (d.type === 'gps_saved') {
           const name = d.path.split('\\').pop();
           setBadge(true, d.ok ? `✅ 저장됨: ${name}` : `❌ 저장실패: ${name}`);
-          setTimeout(() => setBadge(true, '🟢 탐색기 연동 중'), 2500);
+          setTimeout(() => setBadge(true, ''), 2500);
         } else if (d.type === 'name_saved') {
           const fn = d.path.split(/[\\/]/).pop();
           if (typeof showSaveStatus === 'function')
             showSaveStatus(d.ok ? `✅ 이름 저장됨 · 수정날짜 갱신 — ${fn}` : `❌ 이름 저장 실패 — ${fn}`, !!d.ok);
           setBadge(true, d.ok ? `✅ 이름 저장: ${fn}` : `❌ 이름 저장실패: ${fn}`);
-          setTimeout(() => setBadge(true, '🟢 탐색기 연동 중'), 2500);
+          setTimeout(() => setBadge(true, ''), 2500);
         } else if (d.type === 'photos_renamed') {
           // 디스크 원본 사진 파일명 변경 완료 → 사이드바 항목 path 갱신
           let n = 0;
@@ -6065,7 +6063,7 @@ window.onload=()=>{
             if (pathToMarker.has(r.old)) { const mk = pathToMarker.get(r.old); pathToMarker.delete(r.old); pathToMarker.set(r.new, mk); }
           });
           setBadge(true, n ? `✅ 원본 사진 ${n}개 이름변경됨` : '⚠️ 원본 사진 이름변경 없음');
-          setTimeout(() => setBadge(true, '🟢 탐색기 연동 중'), 2500);
+          setTimeout(() => setBadge(true, ''), 2500);
         } else if (d.type === 'save_path' || d.type === 'save_folder') {
           // 저장 대화상자 결과 → askSavePath/askSaveFolder 의 Promise 해제
           if (window.__resolvePick)
@@ -6084,6 +6082,8 @@ window.onload=()=>{
           if (window.__onCadastral) window.__onCadastral(d);     // 🗺 지적도 불러오기
         } else if (d.type && d.type.indexOf('tile_') === 0) {
           if (window.__onTileMsg) window.__onTileMsg(d);   // 🛰 지도저장·오프라인 항공영상 (mapcommon)
+        } else if (d.type === 'link_state') {
+          _pcLinkState(d);   // 탐색기·엑셀 연동 켜짐/꺼짐 (mapcommon)
         } else if (d.type === 'map_count') {
           if (window.__onMapCount) window.__onMapCount(d);   // 지도창 여러 개 알림 (mapcommon)
         } else if (d.type === 'search_dirs') {
@@ -6123,7 +6123,7 @@ window.onload=()=>{
               } catch(e) { pendingSave = null; showSaveStatus(`❌ 저장 실패: ${e.message}`, false); }
             } else { pendingSave = null; }
           }
-          if (!d.silent) setTimeout(() => setBadge(true, '🟢 탐색기 연동 중'), 3000);
+          if (!d.silent) setTimeout(() => setBadge(true, ''), 3000);
         } else if (d.type === 'file_exists') {
           if (pendingSave && confirm(`'${d.filename}' 파일이 이미 있습니다.\n덮어쓰시겠습니까?`)) {
             ws.send(JSON.stringify({ type:'save_file', folder: pendingSave.folder,
@@ -6132,7 +6132,7 @@ window.onload=()=>{
           } else {
             pendingSave = null;
             setBadge(true, '저장 취소됨');
-            setTimeout(() => setBadge(true, '🟢 탐색기 연동 중'), 2000);
+            setTimeout(() => setBadge(true, ''), 2000);
           }
         } else if (d.type === 'ui_settings') {
           if (window.__applyUiSettings) window.__applyUiSettings(d.settings || {});
@@ -6154,7 +6154,7 @@ window.onload=()=>{
           if (d.clearLocPick) { stopLocationPick(); clearLocationPick(false); }
           window.__kmzOnSaved = null;   // KMZ 저장 취소 등 → 대기 중인 후처리 폐기
           setBadge(true, d.msg || '');
-          setTimeout(() => setBadge(true, '🟢 탐색기 연동 중'), 2500);
+          setTimeout(() => setBadge(true, ''), 2500);
         } else if (d.type === 'file_meta') {
           // 메타정보창 — 현재 선택 항목의 저장된 메타 응답이면 갱신
           if (_metaItem && d.path === _metaReqPath) { _metaSm = d.meta || {}; renderMeta(_metaItem, _metaSm);
@@ -6163,7 +6163,7 @@ window.onload=()=>{
         } else if (d.type === 'photo_meta_saved') {
           // 메타 수정 저장 결과
           setBadge(true, d.msg || (d.ok ? '💾 저장됨' : '❌ 저장 실패'));
-          setTimeout(() => setBadge(true, '🟢 탐색기 연동 중'), 2500);
+          setTimeout(() => setBadge(true, ''), 2500);
           if (d.ok) {
             // 사이드바 목록의 같은 파일 이름 갱신
             let changed = false;
@@ -6484,7 +6484,7 @@ window.onload=()=>{
           const permKmz = new Set(allItems.map(i => i._srcKmz).filter(Boolean));
           // 이미 영구 삽입된 KMZ는 미리보기 생략 (셀 재선택 시 중복 방지)
           kmzItems = kmzItems.filter(it => !permKmz.has(it.path));
-          if (!kmzItems.length) { setBadge(true, '🟢 탐색기 연동 중'); return; }
+          if (!kmzItems.length) { setBadge(true, ''); return; }
           liveDataFile = (kmzItems[0] && kmzItems[0].path) || '';
           const namesStr = kmzItems.length === 1 ? kmzItems[0].name : `KMZ ${kmzItems.length}개`;
           setBadge(true, `📂 ${namesStr} 로드 중…`);
@@ -6502,7 +6502,7 @@ window.onload=()=>{
               window.__dedupLiveItems();   // 이미 삽입된 것과 중복되는 임시항목 제거
               renderList();
               if (!bounds.isEmpty()) map.setBounds(bounds, 60);
-              setBadge(true, `🟢 탐색기 연동 중`);
+              setBadge(true, '');
             } catch(e) {
               console.error('live KMZ 오류', e);
               setBadge(true, `❌ KMZ 오류: ${namesStr}`);
@@ -6528,7 +6528,7 @@ window.onload=()=>{
           if (added && !bounds.isEmpty())
             setTimeout(() => { if (map) map.relayout(); map.setBounds(bounds, 60); }, 80);
           setBadge(true, added ? `✅ 사진 ${added}장 삽입됨${skipped ? ` (${skipped}개 중복 제외)` : ''}` : '⚠️ GPS 있는 사진 없음 또는 이미 삽입됨');
-          setTimeout(() => setBadge(true, '🟢 탐색기 연동 중'), 2500);
+          setTimeout(() => setBadge(true, ''), 2500);
         } else if (d.type === 'insert_markers') {
           // 엑셀 위경도 좌표 셀 → 마커 영구 삽입
           clearLiveItems();
@@ -6543,7 +6543,7 @@ window.onload=()=>{
           if (added && !bounds.isEmpty())
             setTimeout(() => { if (map) map.relayout(); map.setBounds(bounds, 60); }, 80);
           setBadge(true, added ? `✅ 좌표 마커 ${added}개 삽입됨` : '⚠️ 좌표 없음');
-          setTimeout(() => setBadge(true, '🟢 탐색기 연동 중'), 2500);
+          setTimeout(() => setBadge(true, ''), 2500);
         } else if (d.type === 'insert_kmz') {
           // KMZ 삽입 — 먼저 live(미리보기) 항목 제거 (영구본과 중복 방지)
           clearLiveItems();
@@ -6554,7 +6554,7 @@ window.onload=()=>{
           if (skipped > 0) console.log(`[insert_kmz] ${skipped}개 사이드바에 이미 있음 → 건너뜀`);
           if (!newItems.length) {
             setBadge(true, `⚠️ KMZ 이미 모두 삽입됨`);
-            setTimeout(() => setBadge(true, '🟢 탐색기 연동 중'), 2000);
+            setTimeout(() => setBadge(true, ''), 2000);
           } else {
             setBadge(true, `📂 KMZ ${newItems.length}개 로드 중…`);
             (async () => {
@@ -6573,7 +6573,7 @@ window.onload=()=>{
               }
               if (!bounds.isEmpty()) map.setBounds(bounds, 60);
               setBadge(true, `✅ KMZ ${newItems.length}개 삽입됨${skipped ? ` (${skipped}개 중복 제외)` : ''}`);
-              setTimeout(() => setBadge(true, '🟢 탐색기 연동 중'), 2500);
+              setTimeout(() => setBadge(true, ''), 2500);
             })();
           }
         }
@@ -6582,7 +6582,7 @@ window.onload=()=>{
 
     ws.onclose = ws.onerror = () => {
       ws = null;
-      setBadge(false, '🔴 탐색기 연동 대기중');
+      setBadge(false, '');
       scheduleRetry();
     };
   }
