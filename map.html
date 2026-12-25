@@ -3623,6 +3623,7 @@ function _exportKml(selected) {
   return kml + _lineKmlStyleDefs(lnStyles) + '</Document>\n</kml>';
 }
 function _ctxTextAt(lat, lng) { openTextEditor(new kakao.maps.LatLng(lat, lng), null); }
+function _ctxGeocoder() { return Promise.resolve(geocoder); }   // 🏠 여기 주소
 function _ctxAreaAt(lat, lng) { if (!areaMode) toggleAreaMeasure(); areaAddPoint(new kakao.maps.LatLng(lat, lng)); }
 function _trackPtsOf(item) {
   const pl = item && item.polyline;
@@ -3874,7 +3875,7 @@ function _srchParcelDraw(rings) {
     _srchParcelOvs.push(new kakao.maps.Polyline({ map, path: ring, strokeWeight: st.width, strokeColor: st.color, strokeOpacity: 1, zIndex: 2 }));
   });
   _srchParcelOvs.forEach(o => { try { o.setClickable && o.setClickable(false); } catch (e) {} });
-  if (map.getLevel() > 3) {   // 멀리서 검색했으면 필지가 잘 보이게 확대
+  if (map.getLevel() > 3 && !(_srch && _srch.keep)) {   // 멀리서 검색했으면 필지가 잘 보이게 확대
     const b = new kakao.maps.LatLngBounds(); paths[0].forEach(p => b.extend(p));
     map.setBounds(b, 150, 150, 150, 150);
   }

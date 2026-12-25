@@ -3035,8 +3035,9 @@ function mapCtxMenu(x, y, lat, lng, item){
       if (it._routeWps && it._routeWps.length >= 2) btn('🔁 출발지 ↔ 도착지 바꾸기', () => _routeEditWp(it, 'swap'));   // 2026-12-21
     } else btn('✂ 경로 자르기', () => routeCutStart(it));
   } else {
-    // 순서(2026-11-20 사용자 요청): 경로 찾기 · 거리 재기 · 면적 재기 · 문자 입력 · 마커 입력 · 취소
+    // 순서(2026-11-20 사용자 요청): 경로 찾기 · 여기 주소 · 거리 재기 · 면적 재기 · 문자 입력 · 마커 입력 · 취소
     btn('🧭 경로 찾기', () => { toggleRouteDraw(); routeClick(lat, lng); });
+    btn('🏠 여기 주소', () => hereAddrShow(lat, lng));   // 2026-12-25
     btn('📏 거리 재기 (Alt)', () => {
       if (typeof areaMode !== 'undefined' && areaMode) stopAreaMeasure();
       _drawStart(); _drawAppendPts([[lat, lng]]);
@@ -3510,6 +3511,33 @@ function searchShow(d, q){
   _srchTagRender();
   parcelShowAt(d.lat, d.lng, d.atype);
 }
+// 🏠 여기 주소 (빈 곳 우클릭 메뉴, 2026-12-25) — 우클릭한 자리를 검색한 것처럼 핀 + 토지 경계 + 말풍선으로.
+//   보던 화면은 그대로(keep — 페이지의 _srchParcelDraw 가 필지에 맞춰 확대하지 않음).
+//   주소 = 카카오 역지오코딩(페이지 어댑터 _ctxGeocoder), 지번이 없으면 행정구역(리까지).
+//   경계를 브이월드에서 받았으면 그 필지의 지번을 우선(_parcelGot) — 경계와 지번이 어긋나지 않게.
+async function hereAddrShow(lat, lng){
+  searchShow({ lat: lat, lng: lng, name: '주소 찾는 중…' });
+  const S = _srch;
+  S.here = true; S.keep = true; S.wait = false;
+  _srchTagRender();
+  const gc = await _ctxGeocoder();
+  let d = null;
+  if (gc) d = await new Promise(res => {
+    const t = setTimeout(() => res(null), 8000), done = v => { clearTimeout(t); res(v); };
+    try {
+      gc.coord2Address(lng, lat, (r, st) => {
+        const a = st === kakao.maps.services.Status.OK && r && r[0];
+        if (a && a.address) { const o = a.road_address; done({ addr: a.address.address_name, road: (o && o.address_name) || '', bld: (o && o.building_name) || '' }); }
+        else _kakaoRegionAddr(gc, lng, lat, name => done({ addr: name, road: '', bld: '' }));
+      });
+    } catch (e) { done(null); }
+  });
+  if (S !== _srch) return;   // 그 사이 닫았거나 다른 곳을 찾음
+  if (d) { S.addr = S.addr || sanJoin(d.addr); S.road = d.road; S.bld = d.bld; }
+  S.got = true;
+  _hereTitle(S); _srchTagRender();
+}
+function _hereTitle(S){ S.title = S.bld || S.addr || S.road || (S.got ? '주소 없음' : '주소 찾는 중…'); }
 function searchClear(){
   _parcelSeq++;
   if (!_srch && !_srchTagEl) return;
@@ -3584,7 +3612,8 @@ function _parcelGot(rings, area, my, extra){
   if (my !== _parcelSeq || !_srch || _srch.rings) return;
   _srch.rings = rings; _srch.wait = false;
   _srch.area = area || _ringsAreaM2(rings);
-  if (extra && extra.addr && !_srch.addr) _srch.addr = sanJoin(extra.addr);
+  if (extra && extra.addr && (_srch.here || !_srch.addr)) _srch.addr = sanJoin(extra.addr);
+  if (_srch.here) _hereTitle(_srch);
   try { _srchParcelDraw(rings); } catch (e) { console.warn(e); }
   _srchTagRender();
   showSaveStatus('🟥 토지 경계 · ' + _parcelFmtArea(_srch.area) + ' (말풍선 × = 지우기)');

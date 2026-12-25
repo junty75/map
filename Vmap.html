@@ -1851,6 +1851,7 @@ function _exportKml(selected){
   return kml+_lineKmlStyleDefsV(lnStyles)+'</Document></kml>';
 }
 function _ctxTextAt(lat,lng){ openTextEditor(toMerc(lng,lat),null); }
+async function _ctxGeocoder(){ for(let i=0;i<20&&!kakaoGeocoder;i++) await new Promise(r=>setTimeout(r,100)); return kakaoGeocoder; }   // 🏠 여기 주소
 function _ctxAreaAt(lat,lng){ if(!areaMode) toggleAreaMeasure(); areaAddPointV(toMerc(lng,lat)); }
 function _trackPtsOf(item){
   const l=item&&item.polyLyr; if(!l) return null;
@@ -1971,7 +1972,7 @@ function _srchParcelDraw(rings){
   _srchParcelLyr=new ol.layer.Vector({source:src, zIndex:94});
   addLyr(_srchParcelLyr);
   const v=vmap.getView();
-  if((v.getZoom()||0)<16) v.fit(ol.extent.boundingExtent(rs[0]), {size:vmap.getSize(), padding:[150,150,150,150], maxZoom:19});   // 멀리서 검색했으면 필지가 잘 보이게
+  if((v.getZoom()||0)<16 && !(_srch&&_srch.keep)) v.fit(ol.extent.boundingExtent(rs[0]), {size:vmap.getSize(), padding:[150,150,150,150], maxZoom:19});   // 멀리서 검색했으면 필지가 잘 보이게
 }
 function _srchParcelErase(){ if(_srchParcelLyr){ removeLyr(_srchParcelLyr); _srchParcelLyr=null; } }
 function _srchTagPut(el, lat, lng){
