@@ -3007,6 +3007,7 @@ function mapCtxMenu(x, y, lat, lng, item){
     b.onclick = e => { e.stopPropagation(); _routeCtxClose(); if (fn) fn(); };
     m.appendChild(b);
   };
+  const sep = () => { const d = document.createElement('div'); d.className = 'ctxSep'; d.style.cssText = 'height:1px;margin:4px 0;background:#dadce0;'; m.appendChild(d); };   // 구분선(2026-12-25)
   // item = 선 위 우클릭한 경로. 방금 끝낸 경로는 고르지 않았어도 그 지점 표시 위면 경로 메뉴
   const act = _routeActive(), pinI = act && act.it ? _routePinAt(act, x, y) : -1;
   const it = item || _routeSelTrack() || (pinI >= 0 ? act.it : null);
@@ -3038,12 +3039,14 @@ function mapCtxMenu(x, y, lat, lng, item){
     // 순서(2026-12-25 사용자 요청): 여기 주소 · 경로 찾기 · 거리 재기 · 면적 재기 · 문자 입력 · 마커 입력 · 취소
     btn('🏠 여기 주소', () => hereAddrShow(lat, lng));   // 2026-12-25
     btn('🧭 경로 찾기', () => { toggleRouteDraw(); routeClick(lat, lng); });
+    sep();
     btn('📏 거리 재기 (Alt)', () => {
       if (typeof areaMode !== 'undefined' && areaMode) stopAreaMeasure();
       _drawStart(); _drawAppendPts([[lat, lng]]);
       showSaveStatus('📏 거리 재기 — 지도를 클릭해 점 찍기 · 우클릭=끝내기(목록에 트랙으로) · Backspace=한 점 취소');
     });
     btn('📐 면적 재기', () => _ctxAreaAt(lat, lng));
+    sep();
     btn('📝 문자 입력', () => _ctxTextAt(lat, lng));
     btn('📍 마커 입력', () => _ctxMarkerAt(lat, lng));
   }
