@@ -225,6 +225,14 @@ _apiKeyError = function(storeKey, name){
       background:#fff; box-shadow:0 2px 6px rgba(0,0,0,0.3); cursor:pointer; white-space:nowrap;
     }
 
+    /* 연도별 항공사진: 해당 연도 촬영본이 없는 지역 안내 */
+    /* 위쪽은 지도 도구모음이 덮으므로 아래쪽 가운데(브이월드 출처표시 위)에 띄운다 */
+    #airYearMsg{position:absolute;bottom:44px;left:50%;transform:translateX(-50%);z-index:1002;display:none;
+      padding:6px 14px;border-radius:16px;font-size:13px;font-weight:bold;white-space:nowrap;
+      box-shadow:0 2px 6px rgba(0,0,0,.35);pointer-events:none;}
+    #airYearMsg.none   {background:rgba(198,40,40,.92);color:#fff;}
+    #airYearMsg.partial{background:rgba(230,145,0,.92);color:#fff;}
+
     /* 주소 표시 → 좌측 하단 */
     #addrBar { position:absolute; bottom:10px; left:10px; z-index:1000; display:flex; gap:6px; align-items:stretch; }
     #latlng-display { background:rgba(0,0,0,0.65); color:#fff; border:none; outline:none; font:12px inherit; font-family:inherit;
@@ -533,12 +541,16 @@ _apiKeyError = function(storeKey, name){
           <option value="TERRAIN">🏔️ 지형도</option>
           <option value="USE_DISTRICT">🗺️ 지적도</option>
         </select>
+      <select id="airYear" onchange="chgAirYear(this.value)" title="국토지리정보원(국토정보플랫폼) 연도별 항공사진을 배경지도 위에 덮어서 봅니다. 지역에 따라 해당 연도 촬영본이 없으면 빈 화면으로 보일 수 있습니다.">
+          <option value="">촬영연도(현재)</option>
+        </select>
       <button type="button" id="cadastralLoadBtn" onclick="loadCadastral()" title="지도 가운데가 든 리의 연속지적도를 불러옵니다 (📁 → 지적도 경로 지정 · 사진위치표시 실행 중일 때)">지적도 삽입</button>
       <button type="button" id="roadviewBtn" onclick="startRoadviewPick()" style="padding-left:14px;padding-right:14px;">로드뷰</button>
     </div>
     </div>
 
     <div id="map"></div>
+    <div id="airYearMsg"></div>
   </div>
 </div>
 
@@ -2115,6 +2127,8 @@ function updateDistanceOverlay(pos) {
 // ══════════════════════════════════════════════════
 function initializeMap(center, level) {
   map = new kakao.maps.Map(document.getElementById('map'), { center, level:(level==null?4:level), minLevel:0, mapTypeId:kakao.maps.MapTypeId.HYBRID });
+  loadAirYears();   // 촬영연도 목록 (mapcommon)
+  kakao.maps.event.addListener(map, 'idle', () => { if (_airYear) _airCheck(); });
   setTimeout(() => document.querySelectorAll('.zoom_in,.zoom_out,.zoom_reset,.map_zoom_close').forEach(el=>el.remove()), 500);
   window.map = map;
   // Edge에서 minLevel:0이 무시될 경우 휠 이벤트로 강제 처리
@@ -3440,18 +3454,117 @@ function _mbFastApply(on) {
   _kkFastSig = sig;
   _kkFastAdded.forEach(n => { try { map.removeOverlayMapTypeId(T[n]); } catch (e) {} });
   _kkFastAdded = [];
-  if (!sky) return;
+  if (!sky) { if (_airYear) _kkRestack(); return; }
   if (!T.JTYMBSKY) {
     kakao.maps.Tileset.add('JTYMBSKY', _kkMbTileset(['kakao_sky_hd', 'kakao_sky'], 'kakao_sky'));
     kakao.maps.Tileset.add('JTYMBHYB', _kkMbTileset(['kakao_hybrid_hd', 'kakao_hybrid'], 'kakao_hybrid'));
   }
   _kkFastAdded = hyb ? ['JTYMBSKY', 'JTYMBHYB'] : ['JTYMBSKY'];
   _kkFastAdded.forEach(n => map.addOverlayMapTypeId(T[n]));
-  // 지형·지적·로드뷰 구간 덧층은 저장 영상 위로 다시 올림
-  try { if (_rvLinesOn) { _rvLinesShow(false); _rvLinesShow(true); } } catch (e) {}
-  try { if (typeof _terrainOn !== 'undefined' && _terrainOn) { map.removeOverlayMapTypeId(T.TERRAIN); map.addOverlayMapTypeId(T.TERRAIN); } } catch (e) {}
-  try { if (typeof _cadastralOn !== 'undefined' && _cadastralOn) { map.removeOverlayMapTypeId(T.USE_DISTRICT); map.addOverlayMapTypeId(T.USE_DISTRICT); } } catch (e) {}
+  _kkRestack();
 }
+// 덧층 순서 맞추기 (나중에 더한 것이 위): 저장 영상 → 촬영연도 → 지명(하이브리드) → 로드뷰 구간 → 지형 → 지적
+function _kkRestack() {
+  const T = kakao.maps.MapTypeId;
+  const off = t => { try { map.removeOverlayMapTypeId(t); } catch (e) {} };
+  if (_airAdded) { off(T[_airAdded]); _airAdded = ''; }
+  if (_airLabelOn) { off(T.OVERLAY); _airLabelOn = false; }
+  if (_airYear) {
+    const n = 'JTYAIR' + _airYear;
+    if (!T[n]) kakao.maps.Tileset.add(n, _airTileset(_airYear));
+    map.addOverlayMapTypeId(T[n]); _airAdded = n;
+    if (map.getMapTypeId() === T.HYBRID) { map.addOverlayMapTypeId(T.OVERLAY); _airLabelOn = true; }
+  }
+  if (_rvLinesOn) { _rvLinesShow(false); _rvLinesShow(true); }
+  if (_terrainOn) { off(T.TERRAIN); map.addOverlayMapTypeId(T.TERRAIN); }
+  if (_cadastralOn) { off(T.USE_DISTRICT); map.addOverlayMapTypeId(T.USE_DISTRICT); }
+}
+
+// ══════════════════════════════════════════════════
+//  촬영연도 — 연도별 항공사진 (국토지리정보원, 2026-12-25 Vmap 에서 가져옴. 공통 부분은 mapcommon)
+//  · 카카오 타일 = EPSG:5181(왼쪽 아래 -30000,-60000, 레벨 z = 2^(z-3) m/px), 항공사진 = EPSG:5179 → 좌표계가 달라
+//    덧층 타일마다 캔버스에 5179 타일들을 옮겨 그린다. 한 타일 안에서는 두 좌표계가 아핀 변환으로 맞는다(축척 0.9996·약 0.3° 회전).
+//  · 그 해 촬영본이 없는 곳은 밑의 최신 영상이 비치지 않게 어두운 바탕 그대로 둔다(Vmap 가림판과 같은 색).
+// ══════════════════════════════════════════════════
+let _airYear = '', _airAdded = '', _airLabelOn = false, _airMsgTimer = null;
+const _air5179 = _tmProj(0.9996, 127.5, 1000000, 2000000), _air5181 = _tmProj(1, 127, 200000, 500000);
+const _airImgs = new Map();   // '연도/레벨/행/열' → { st: 0 받는 중 | 1 됨 | 2 없음, img, wait:[] }
+const _AIR_IMG_MAX = 600;
+function _airImg(year, L, col, row, cb) {
+  const k = year + '/' + L + '/' + row + '/' + col;
+  let e = _airImgs.get(k);
+  if (e) { _airImgs.delete(k); _airImgs.set(k, e); }   // 최근에 쓴 것을 뒤로
+  else {
+    e = { st: 0, img: new Image(), wait: [] };
+    _airImgs.set(k, e);
+    const done = st => { e.st = st; e.wait.splice(0).forEach(f => f(e)); _airCheck(); };
+    e.img.onload = () => done(1);
+    e.img.onerror = () => done(2);
+    e.img.src = NGII_AIR_URL + '?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=mapprime:air_' + year
+      + '&STYLE=&TILEMATRIXSET=NGIS_AIR&TILEMATRIX=' + L + '&TILEROW=' + row + '&TILECOL=' + col + '&FORMAT=image/jpeg';
+    for (const [k2, e2] of _airImgs) { if (_airImgs.size <= _AIR_IMG_MAX) break; if (e2.st) _airImgs.delete(k2); }
+  }
+  if (e.st) cb(e); else e.wait.push(cb);
+}
+function _airLevel(year, res) {   // 화면 해상도(m/px)에 가장 가까운 항공사진 레벨
+  let b = 0;
+  for (let i = 1; i <= ngiiAirMaxLevel(year); i++)
+    if (Math.abs(Math.log(NGII_AIR_RES[i] / res)) < Math.abs(Math.log(NGII_AIR_RES[b] / res))) b = i;
+  return b;
+}
+function _airRange(pts, L) {   // 5179 점들을 덮는 타일 범위
+  const s = NGII_AIR_RES[L] * 256, xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  return { c0: Math.floor((Math.min(...xs) - NGII_AIR_ORIG[0]) / s), c1: Math.floor((Math.max(...xs) - NGII_AIR_ORIG[0]) / s),
+           r0: Math.floor((NGII_AIR_ORIG[1] - Math.max(...ys)) / s), r1: Math.floor((NGII_AIR_ORIG[1] - Math.min(...ys)) / s) };
+}
+function _airTileset(year) {
+  return new kakao.maps.Tileset({ width: 256, height: 256, minZoom: 0, maxZoom: 14,
+    getTile: function (x, y, z) {
+      const res = Math.pow(2, z - 3), dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1)), n = Math.round(256 * dpr);
+      const cv = document.createElement('canvas');
+      cv.width = cv.height = n;
+      cv.style.cssText = 'width:256px;height:256px;display:block;background:#20242b;';
+      const g = cv.getContext('2d');
+      const X = x * 256 * res - 30000, Y = (y + 1) * 256 * res - 60000, W = 256 * res;   // 타일 왼쪽 위(5181)
+      const to79 = (a, b) => _air5179.fwd(_air5181.inv([a, b]));
+      const p0 = to79(X, Y), p1 = to79(X + W, Y), p2 = to79(X, Y - W), p3 = to79(X + W, Y - W);
+      // 캔버스 픽셀 → 5179 (아핀) 의 역 = 5179 → 캔버스 픽셀
+      const a = (p1[0] - p0[0]) / n, b = (p1[1] - p0[1]) / n, c = (p2[0] - p0[0]) / n, d = (p2[1] - p0[1]) / n, det = a * d - b * c;
+      const L = _airLevel(year, res / dpr), r = NGII_AIR_RES[L], R = _airRange([p0, p1, p2, p3], L);
+      for (let row = R.r0; row <= R.r1; row++) for (let col = R.c0; col <= R.c1; col++) {
+        _airImg(year, L, col, row, e => {
+          if (e.st !== 1) return;
+          const dx = NGII_AIR_ORIG[0] + col * 256 * r - p0[0], dy = NGII_AIR_ORIG[1] - row * 256 * r - p0[1];
+          g.setTransform(d * r / det, -b * r / det, c * r / det, -a * r / det, (d * dx - c * dy) / det, (a * dy - b * dx) / det);
+          g.drawImage(e.img, 0, 0, 256.5, 256.5);   // 반 픽셀 겹쳐 이음매 줄이 안 보이게
+        });
+      }
+      return cv;
+    } });
+}
+// 지금 화면에 걸친 항공사진 타일 중 있는 것·없는 것 → 안내 문구
+function _airCheck(delay) {
+  clearTimeout(_airMsgTimer);
+  _airMsgTimer = setTimeout(() => {
+    if (!_airYear) { _airMsgShow('', null); return; }
+    const b = _viewLLBounds(), res = Math.pow(2, map.getLevel() - 3), dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    const L = _airLevel(_airYear, res / dpr), c = { ok: 0, bad: 0, pend: 0 };
+    const R = _airRange([[b[1], b[0]], [b[3], b[0]], [b[1], b[2]], [b[3], b[2]]].map(_air5179.fwd), L);
+    for (let row = R.r0; row <= R.r1; row++) for (let col = R.c0; col <= R.c1; col++) {
+      const e = _airImgs.get(_airYear + '/' + L + '/' + row + '/' + col);
+      if (e) c[['pend', 'ok', 'bad'][e.st]]++;
+    }
+    if (c.pend) { _airCheck(400); return; }
+    _airMsgShow(_airYear, c);
+  }, delay == null ? 250 : delay);
+}
+function chgAirYear(v) {
+  _airYear = v || '';
+  _airMsgShow('', null);
+  _kkRestack();
+  if (_airYear) _airCheck(600);
+}
+
 function _viewLLBounds() { const b = map.getBounds(), sw = b.getSouthWest(), ne = b.getNorthEast(); return [sw.getLat(), sw.getLng(), ne.getLat(), ne.getLng()]; }
 function _ctxLatLngAt(x, y) {   // 화면 좌표 → [lat,lng]
   const r = document.getElementById('map').getBoundingClientRect();
@@ -4151,6 +4264,7 @@ function changeMapType(value){
   if(value==='TERRAIN'){map.setMapTypeId(kakao.maps.MapTypeId[_lastBaseType]);map.addOverlayMapTypeId(kakao.maps.MapTypeId.TERRAIN);_terrainOn=true;}
   else if(value==='USE_DISTRICT'){map.setMapTypeId(kakao.maps.MapTypeId[_lastBaseType]);map.addOverlayMapTypeId(kakao.maps.MapTypeId.USE_DISTRICT);_cadastralOn=true;}
   else{_lastBaseType=value;map.setMapTypeId(kakao.maps.MapTypeId[value]);}
+  if(_airYear)_kkRestack();   // 촬영연도 영상은 그대로, 지명은 하이브리드일 때만
 }
 
 // 성공하면 true (기존 dmap/캐드 파서로 넘어가지 않음)
