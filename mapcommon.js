@@ -3035,9 +3035,9 @@ function mapCtxMenu(x, y, lat, lng, item){
       if (it._routeWps && it._routeWps.length >= 2) btn('🔁 출발지 ↔ 도착지 바꾸기', () => _routeEditWp(it, 'swap'));   // 2026-12-21
     } else btn('✂ 경로 자르기', () => routeCutStart(it));
   } else {
-    // 순서(2026-11-20 사용자 요청): 경로 찾기 · 여기 주소 · 거리 재기 · 면적 재기 · 문자 입력 · 마커 입력 · 취소
-    btn('🧭 경로 찾기', () => { toggleRouteDraw(); routeClick(lat, lng); });
+    // 순서(2026-12-25 사용자 요청): 여기 주소 · 경로 찾기 · 거리 재기 · 면적 재기 · 문자 입력 · 마커 입력 · 취소
     btn('🏠 여기 주소', () => hereAddrShow(lat, lng));   // 2026-12-25
+    btn('🧭 경로 찾기', () => { toggleRouteDraw(); routeClick(lat, lng); });
     btn('📏 거리 재기 (Alt)', () => {
       if (typeof areaMode !== 'undefined' && areaMode) stopAreaMeasure();
       _drawStart(); _drawAppendPts([[lat, lng]]);
