@@ -263,7 +263,12 @@ _apiKeyError = function(storeKey, name){
     #polyMenu button.danger { color:#e53935; }
 
 /* ── PC서버 표시 (도구 모음 윗줄 오른쪽 끝, 2026-12-24) — 누르면 탐색기·엑셀 연동 켜기/끄기 (mapcommon pcLinkToggle) ── */
-#explorerBadge{display:inline-flex;align-items:center;gap:5px;margin-left:auto;white-space:nowrap;}
+#explorerBadge{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;}
+/* 카카오 | 브이월드 (웹캐드 지도 단추와 같은 두 칸짜리, PC서버 왼쪽) */
+#provSeg{display:inline-flex;margin-left:auto;border:1px solid #9aa0a6;border-radius:5px;overflow:hidden;flex:none;}
+#provSeg button{border:none!important;border-radius:0!important;margin:0!important;padding:3px 7px!important;font-size:11px!important;background:#fff;color:#444;cursor:pointer;white-space:nowrap;}
+#provSeg button+button{border-left:1px solid #9aa0a6!important;}
+#provSeg button.on{background:#1a73e8;color:#fff;font-weight:700;}
 #explorerBadge i{width:11px;height:11px;border-radius:50%;background:#e53935;box-shadow:0 0 0 1px rgba(0,0,0,.18);flex:none;}
 #explorerBadge.connected i{background:#22b14c;}
 #explorerBadge.connected.paused i{background:#fff;box-shadow:0 0 0 2px #9e9e9e inset;}
@@ -498,6 +503,7 @@ _apiKeyError = function(storeKey, name){
         <button type="button" title="화면 초기화 (Ctrl+Delete)" onclick="resetAll()">화면 초기화</button>
         <button type="button" onclick="folderMenu(this)" title="폴더 지정 — 임시트랙 저장폴더(그린 선 자동저장) / 지적도 경로(지적도 버튼이 불러올 폴더) / 위치로 검색 폴더 / 항공영상 저장폴더">📁</button>
         <button type="button" onclick="window.open('https://junty75.github.io/map/help','_blank','width=900,height=700,scrollbars=yes')" title="도움말 (F1)">❓</button>
+        <span id="provSeg" title="지도 영상 고르기 — 화면·객체는 그대로 두고 배경만 바꿉니다"><button type="button" data-prov="kakao" class="on" onclick="setMapProv('kakao')">카카오</button><button type="button" data-prov="vworld" onclick="setMapProv('vworld')">브이월드</button></span>
         <button type="button" id="explorerBadge" onclick="pcLinkToggle()" title="PC서버(사진위치표시) 연결 안 됨"><i></i>PC서버</button>
       </div>
       <div style="display:flex;gap:6px;align-items:center;">
@@ -2128,6 +2134,7 @@ function updateDistanceOverlay(pos) {
 function initializeMap(center, level) {
   map = new kakao.maps.Map(document.getElementById('map'), { center, level:(level==null?4:level), minLevel:0, mapTypeId:kakao.maps.MapTypeId.HYBRID });
   loadAirYears();   // 촬영연도 목록 (mapcommon)
+  setTimeout(()=>{ try { if (localStorage.getItem('jty_map_prov') === 'vworld') setMapProv('vworld'); } catch(e) {} }, 0);   // 지난번에 고른 배경
   kakao.maps.event.addListener(map, 'idle', () => { if (_airYear) _airCheck(); });
   setTimeout(() => document.querySelectorAll('.zoom_in,.zoom_out,.zoom_reset,.map_zoom_close').forEach(el=>el.remove()), 500);
   window.map = map;
@@ -3447,7 +3454,7 @@ function _kkMbTileset(lays, dl) {
 }
 function _mbFastApply(on) {
   if (typeof map === 'undefined' || !map || !map.getMapTypeId || !window.kakao) return;
-  const T = kakao.maps.MapTypeId, t = map.getMapTypeId();
+  const T = kakao.maps.MapTypeId, t = _mapProv === 'vworld' ? 0 : map.getMapTypeId();   // 브이월드 배경일 땐 카카오 저장 영상을 깔지 않음
   const sky = on && (t === T.SKYVIEW || t === T.HYBRID), hyb = sky && t === T.HYBRID;
   const sig = sky ? (hyb ? 'H' : 'S') : '';
   if (sig === _kkFastSig) return;
@@ -3471,10 +3478,10 @@ function _kkRestack() {
   if (_airLabelOn) { off(T.OVERLAY); _airLabelOn = false; }
   if (_airYear) {
     const n = 'JTYAIR' + _airYear;
-    if (!T[n]) kakao.maps.Tileset.add(n, _airTileset(_airYear));
+    if (!T[n]) kakao.maps.Tileset.add(n, _warpTileset(_airSource(_airYear)));
     map.addOverlayMapTypeId(T[n]); _airAdded = n;
-    if (map.getMapTypeId() === T.HYBRID) { map.addOverlayMapTypeId(T.OVERLAY); _airLabelOn = true; }
   }
+  if ((_airYear || _mapProv === 'vworld') && _lastBaseType === 'HYBRID') { map.addOverlayMapTypeId(T.OVERLAY); _airLabelOn = true; }   // 지명·도로
   if (_rvLinesOn) { _rvLinesShow(false); _rvLinesShow(true); }
   if (_terrainOn) { off(T.TERRAIN); map.addOverlayMapTypeId(T.TERRAIN); }
   if (_cadastralOn) { off(T.USE_DISTRICT); map.addOverlayMapTypeId(T.USE_DISTRICT); }
@@ -3488,55 +3495,75 @@ function _kkRestack() {
 // ══════════════════════════════════════════════════
 let _airYear = '', _airAdded = '', _airLabelOn = false, _airMsgTimer = null;
 const _air5179 = _tmProj(0.9996, 127.5, 1000000, 2000000), _air5181 = _tmProj(1, 127, 200000, 500000);
-const _airImgs = new Map();   // '연도/레벨/행/열' → { st: 0 받는 중 | 1 됨 | 2 없음, img, wait:[] }
-const _AIR_IMG_MAX = 600;
-function _airImg(year, L, col, row, cb) {
-  const k = year + '/' + L + '/' + row + '/' + col;
-  let e = _airImgs.get(k);
-  if (e) { _airImgs.delete(k); _airImgs.set(k, e); }   // 최근에 쓴 것을 뒤로
+const _nearLevel = (lo, hi, res, resOf) => {
+  let b = lo;
+  for (let i = lo; i <= hi; i++) if (Math.abs(Math.log(resOf(i) / res)) < Math.abs(Math.log(resOf(b) / res))) b = i;
+  return b;
+};
+//  source = { bg, level(해상도), tileOf([경도,위도], L) → 소수 [열,행], corner(L,열,행) → [경도,위도], url(L,열,행) }
+const _vwSource = lay => ({   // lay = 'Satellite' | 'Base'
+  bg: '#e8e8e8',
+  level: res => _nearLevel(6, 19, res, z => 156543.034 * Math.cos(36.3 * Math.PI / 180) / Math.pow(2, z)),
+  tileOf: (p, z) => { const n = Math.pow(2, z), f = p[1] * Math.PI / 180;
+    return [(p[0] + 180) / 360 * n, (1 - Math.log(Math.tan(f) + 1 / Math.cos(f)) / Math.PI) / 2 * n]; },
+  corner: (z, c, r) => { const n = Math.pow(2, z); return [c / n * 360 - 180, Math.atan(Math.sinh(Math.PI * (1 - 2 * r / n))) * 180 / Math.PI]; },
+  url: (z, c, r) => 'https://cdn.vworld.kr/2d/' + lay + '/service/' + z + '/' + c + '/' + r + (lay === 'Base' ? '.png' : '.jpeg')
+});
+function _airSource(year) {
+  return {
+    bg: '#20242b',   // 그 해 촬영본이 없는 곳 = 어두운 빈 화면 (브이월드 판 가림판과 같은 색)
+    level: res => _nearLevel(0, ngiiAirMaxLevel(year), res, i => NGII_AIR_RES[i]),
+    tileOf: (p, L) => { const q = _air5179.fwd(p), s = NGII_AIR_RES[L] * 256; return [(q[0] - NGII_AIR_ORIG[0]) / s, (NGII_AIR_ORIG[1] - q[1]) / s]; },
+    corner: (L, c, r) => { const s = NGII_AIR_RES[L] * 256; return _air5179.inv([NGII_AIR_ORIG[0] + c * s, NGII_AIR_ORIG[1] - r * s]); },
+    url: (L, c, r) => NGII_AIR_URL + '?layer=mapprime%3Aair_' + year + '&style=&tilematrixset=NGIS_AIR&Service=WMTS&Request=GetTile&Version=1.0.0'
+      + '&Format=image%2Fjpeg&TileMatrix=' + L + '&TileCol=' + c + '&TileRow=' + r
+  };
+}
+const _warpImgs = new Map();   // 주소 → { st: 0 받는 중 | 1 됨 | 2 없음, img, wait:[] } (최근 600장)
+function _warpImg(url, cb) {
+  let e = _warpImgs.get(url);
+  if (e) { _warpImgs.delete(url); _warpImgs.set(url, e); }
   else {
     e = { st: 0, img: new Image(), wait: [] };
-    _airImgs.set(k, e);
-    const done = st => { e.st = st; e.wait.splice(0).forEach(f => f(e)); _airCheck(); };
+    _warpImgs.set(url, e);
+    const done = st => {
+      e.st = st; e.wait.splice(0).forEach(f => f(e));
+      if (st === 2 && !/ngii/.test(url)) _warpImgs.delete(url);   // 신호가 끊겨 못 받은 것 — 다음에 다시
+      if (_airYear) _airCheck();
+    };
     e.img.onload = () => done(1);
     e.img.onerror = () => done(2);
-    e.img.src = NGII_AIR_URL + '?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=mapprime:air_' + year
-      + '&STYLE=&TILEMATRIXSET=NGIS_AIR&TILEMATRIX=' + L + '&TILEROW=' + row + '&TILECOL=' + col + '&FORMAT=image/jpeg';
-    for (const [k2, e2] of _airImgs) { if (_airImgs.size <= _AIR_IMG_MAX) break; if (e2.st) _airImgs.delete(k2); }
+    e.img.src = url;
+    for (const [k, v] of _warpImgs) { if (_warpImgs.size <= 600) break; if (v.st) _warpImgs.delete(k); }
   }
   if (e.st) cb(e); else e.wait.push(cb);
 }
-function _airLevel(year, res) {   // 화면 해상도(m/px)에 가장 가까운 항공사진 레벨
-  let b = 0;
-  for (let i = 1; i <= ngiiAirMaxLevel(year); i++)
-    if (Math.abs(Math.log(NGII_AIR_RES[i] / res)) < Math.abs(Math.log(NGII_AIR_RES[b] / res))) b = i;
-  return b;
+function _warpRange(src, lls, L) {   // 경위도 점들을 덮는 원본 타일 범위
+  const t = lls.map(p => src.tileOf(p, L)), xs = t.map(p => p[0]), ys = t.map(p => p[1]);
+  return { c0: Math.floor(Math.min(...xs)), c1: Math.floor(Math.max(...xs)), r0: Math.floor(Math.min(...ys)), r1: Math.floor(Math.max(...ys)) };
 }
-function _airRange(pts, L) {   // 5179 점들을 덮는 타일 범위
-  const s = NGII_AIR_RES[L] * 256, xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
-  return { c0: Math.floor((Math.min(...xs) - NGII_AIR_ORIG[0]) / s), c1: Math.floor((Math.max(...xs) - NGII_AIR_ORIG[0]) / s),
-           r0: Math.floor((NGII_AIR_ORIG[1] - Math.max(...ys)) / s), r1: Math.floor((NGII_AIR_ORIG[1] - Math.min(...ys)) / s) };
-}
-function _airTileset(year) {
+function _warpTileset(src) {
   return new kakao.maps.Tileset({ width: 256, height: 256, minZoom: 0, maxZoom: 14,
     getTile: function (x, y, z) {
       const res = Math.pow(2, z - 3), dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1)), n = Math.round(256 * dpr);
       const cv = document.createElement('canvas');
       cv.width = cv.height = n;
-      cv.style.cssText = 'width:256px;height:256px;display:block;background:#20242b;';
-      const g = cv.getContext('2d');
-      const X = x * 256 * res - 30000, Y = (y + 1) * 256 * res - 60000, W = 256 * res;   // 타일 왼쪽 위(5181)
-      const to79 = (a, b) => _air5179.fwd(_air5181.inv([a, b]));
-      const p0 = to79(X, Y), p1 = to79(X + W, Y), p2 = to79(X, Y - W), p3 = to79(X + W, Y - W);
-      // 캔버스 픽셀 → 5179 (아핀) 의 역 = 5179 → 캔버스 픽셀
-      const a = (p1[0] - p0[0]) / n, b = (p1[1] - p0[1]) / n, c = (p2[0] - p0[0]) / n, d = (p2[1] - p0[1]) / n, det = a * d - b * c;
-      const L = _airLevel(year, res / dpr), r = NGII_AIR_RES[L], R = _airRange([p0, p1, p2, p3], L);
-      for (let row = R.r0; row <= R.r1; row++) for (let col = R.c0; col <= R.c1; col++) {
-        _airImg(year, L, col, row, e => {
+      cv.style.cssText = 'width:256px;height:256px;display:block;background:' + src.bg + ';';
+      const g = cv.getContext('2d'), W = 256 * res, X = x * W - 30000, Y = (y + 1) * W - 60000;   // 타일 왼쪽 위(5181)
+      const k = z >= 12 ? 8 : z >= 10 ? 4 : z >= 8 ? 2 : 1;   // 넓은 범위는 좌표계 휨이 커서 원본 타일을 k×k 로 나눠 옮김(안 나누면 흰 틈)
+      const L = src.level(res / dpr);
+      const R = _warpRange(src, [[X, Y], [X + W, Y], [X, Y - W], [X + W, Y - W]].map(_air5181.inv), L);
+      const px = (c, r) => { const q = _air5181.fwd(src.corner(L, c, r)); return [(q[0] - X) / W * n, (Y - q[1]) / W * n]; };
+      for (let r = R.r0; r <= R.r1; r++) for (let c = R.c0; c <= R.c1; c++) {
+        _warpImg(src.url(L, c, r), e => {
           if (e.st !== 1) return;
-          const dx = NGII_AIR_ORIG[0] + col * 256 * r - p0[0], dy = NGII_AIR_ORIG[1] - row * 256 * r - p0[1];
-          g.setTransform(d * r / det, -b * r / det, c * r / det, -a * r / det, (d * dx - c * dy) / det, (a * dy - b * dx) / det);
-          g.drawImage(e.img, 0, 0, 256.5, 256.5);   // 반 픽셀 겹쳐 이음매 줄이 안 보이게
+          const w = e.img.naturalWidth || 256, q = w / k;
+          for (let v = 0; v < k; v++) for (let u = 0; u < k; u++) {
+            const a = px(c + u / k, r + v / k), b = px(c + (u + 1) / k, r + v / k), d = px(c + u / k, r + (v + 1) / k);
+            g.setTransform((b[0] - a[0]) / q, (b[1] - a[1]) / q, (d[0] - a[0]) / q, (d[1] - a[1]) / q, a[0], a[1]);
+            const sw = Math.min(q + 1, w - u * q), sh = Math.min(q + 1, w - v * q);   // 옆 조각과 살짝 겹쳐 이음매 줄이 안 보이게
+            g.drawImage(e.img, u * q, v * q, sw, sh, 0, 0, sw === q ? q * 1.002 : sw, sh === q ? q * 1.002 : sh);
+          }
         });
       }
       return cv;
@@ -3547,11 +3574,11 @@ function _airCheck(delay) {
   clearTimeout(_airMsgTimer);
   _airMsgTimer = setTimeout(() => {
     if (!_airYear) { _airMsgShow('', null); return; }
-    const b = _viewLLBounds(), res = Math.pow(2, map.getLevel() - 3), dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
-    const L = _airLevel(_airYear, res / dpr), c = { ok: 0, bad: 0, pend: 0 };
-    const R = _airRange([[b[1], b[0]], [b[3], b[0]], [b[1], b[2]], [b[3], b[2]]].map(_air5179.fwd), L);
-    for (let row = R.r0; row <= R.r1; row++) for (let col = R.c0; col <= R.c1; col++) {
-      const e = _airImgs.get(_airYear + '/' + L + '/' + row + '/' + col);
+    const b = _viewLLBounds(), src = _airSource(_airYear), c = { ok: 0, bad: 0, pend: 0 };
+    const L = src.level(Math.pow(2, map.getLevel() - 3) / Math.min(2, Math.max(1, window.devicePixelRatio || 1)));
+    const R = _warpRange(src, [[b[1], b[0]], [b[3], b[0]], [b[1], b[2]], [b[3], b[2]]], L);
+    for (let r = R.r0; r <= R.r1; r++) for (let k = R.c0; k <= R.c1; k++) {
+      const e = _warpImgs.get(src.url(L, k, r));
       if (e) c[['pend', 'ok', 'bad'][e.st]]++;
     }
     if (c.pend) { _airCheck(400); return; }
@@ -4258,13 +4285,34 @@ function createLocationMarker(lat,lng) {
 }
 
 let _lastBaseType='HYBRID',_terrainOn=false,_cadastralOn=false;
+// 카카오 | 브이월드 배경 (2026-12-25, 웹캐드 M.setProv 처럼 그 자리에서 영상만 바꿈). 브이월드 = 바탕 자체를 재투영 타일로 바꿔 카카오 위성은 받지 않는다.
+//  위성+지도 = 브이월드 위성 + 카카오 지명 덧층, 위성사진 = 브이월드 위성, 일반지도 = 브이월드 일반지도. 지형·지적·촬영연도는 그 위에 그대로.
+let _mapProv='kakao';
+function _applyBase(){
+  const T=kakao.maps.MapTypeId;
+  let id=T[_lastBaseType];
+  if(_mapProv==='vworld'){
+    const lay=_lastBaseType==='ROADMAP'?'Base':'Satellite',n='JTYVW'+lay;
+    if(!T[n])kakao.maps.Tileset.add(n,_warpTileset(_vwSource(lay)));
+    id=T[n];
+  }
+  if(map.getMapTypeId()!==id)map.setMapTypeId(id);
+  _kkRestack();
+  if(typeof _mbSync==='function')_mbSync();
+}
+function setMapProv(p){
+  _mapProv=p==='vworld'?'vworld':'kakao';
+  document.querySelectorAll('#provSeg button').forEach(b=>b.classList.toggle('on',b.dataset.prov===_mapProv));
+  try{localStorage.setItem('jty_map_prov',_mapProv);}catch(e){}
+  _applyBase();
+}
 function changeMapType(value){
   if(_terrainOn){map.removeOverlayMapTypeId(kakao.maps.MapTypeId.TERRAIN);_terrainOn=false;}
   if(_cadastralOn){map.removeOverlayMapTypeId(kakao.maps.MapTypeId.USE_DISTRICT);_cadastralOn=false;}
-  if(value==='TERRAIN'){map.setMapTypeId(kakao.maps.MapTypeId[_lastBaseType]);map.addOverlayMapTypeId(kakao.maps.MapTypeId.TERRAIN);_terrainOn=true;}
-  else if(value==='USE_DISTRICT'){map.setMapTypeId(kakao.maps.MapTypeId[_lastBaseType]);map.addOverlayMapTypeId(kakao.maps.MapTypeId.USE_DISTRICT);_cadastralOn=true;}
-  else{_lastBaseType=value;map.setMapTypeId(kakao.maps.MapTypeId[value]);}
-  if(_airYear)_kkRestack();   // 촬영연도 영상은 그대로, 지명은 하이브리드일 때만
+  if(value==='TERRAIN')_terrainOn=true;
+  else if(value==='USE_DISTRICT')_cadastralOn=true;
+  else _lastBaseType=value;
+  _applyBase();
 }
 
 // 성공하면 true (기존 dmap/캐드 파서로 넘어가지 않음)
